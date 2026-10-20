@@ -1,0 +1,28 @@
+{
+  "name": "claude-web",
+  "version": "0.1.0",
+  "description": "Local web UI for browsing and continuing Claude Code terminal sessions",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/alleslosen1/claude-web.git"
+  },
+  "type": "module",
+  "bin": {
+    "claude-web": "bin/claude-web.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "public"
+  ],
+  "scripts": {
+    "start": "node bin/claude-web.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.303"
+  }
+}

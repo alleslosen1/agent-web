@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Claude Web</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="app">
+    <aside id="sidebar">
+      <div class="sidebar-head">
+        <span class="brand">claude-web</span>
+        <button id="new-session" class="btn small" type="button">+ New</button>
+      </div>
+      <div id="session-list" class="session-list"><p class="muted pad">Loading sessions…</p></div>
+    </aside>
+    <div id="scrim" class="scrim"></div>
+
+    <main>
+      <header class="topbar">
+        <button id="menu" class="btn icon" type="button" aria-label="Sessions">☰</button>
+        <div class="topbar-title">
+          <div id="session-title" class="title">Pick a session</div>
+          <div id="session-cwd" class="cwd"></div>
+        </div>
+        <span id="status" class="status" hidden><span class="dot"></span>Working</span>
+        <label class="toggle" title="Approve every tool call without asking">
+          <input id="auto-allow" type="checkbox"> Auto-allow
+        </label>
+        <button id="stop" class="btn danger small" type="button" hidden>Stop</button>
+      </header>
+
+      <div id="log" class="log">
+        <div class="empty">Choose a session on the left, or start a new one.</div>
+      </div>
+
+      <form id="composer" class="composer">
+        <textarea id="input" rows="1" placeholder="Message Claude, or ! for a shell command" title="Enter to send, Shift+Enter for a new line" disabled></textarea>
+        <button id="send" class="btn primary" type="submit" disabled>Send</button>
+      </form>
+    </main>
+  </div>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

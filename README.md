@@ -1,2 +1,41 @@
 # claude-web
-Web interface for local terminal Claude conversations
+
+A local web UI for your Claude Code terminal sessions. It lists every session under
+`~/.claude/projects`, shows its history, and lets you keep chatting from the browser,
+with replies, tool calls and permission prompts streamed live.
+
+## Run
+
+```
+claude-web            # starts on http://127.0.0.1:7878 and opens your browser
+claude-web --port 9000 --no-open
+```
+
+The printed link carries an access token. The server only listens on `127.0.0.1`.
+
+## Using it
+
+- Pick a session on the left, or **+ New** to start one in a folder.
+- Type a message and press Enter. Claude runs on this machine with your normal
+  Claude Code settings, permissions and CLAUDE.md files.
+- When Claude needs approval, the page shows **Allow / Always allow / Deny**.
+  **Auto-allow** in the top bar approves every tool call until you turn it off.
+- Start a message with `!` to run a shell command directly in the session folder
+  (Git Bash if installed, otherwise cmd; override with `CLAUDE_WEB_SHELL`).
+  Its output is shown on the page only; Claude does not see it.
+- **Stop** interrupts Claude or a running `!` command.
+
+Conversations continued here are saved to the same session files, so
+`claude --resume` in a terminal picks them up. Don't use a session in the terminal
+and the web page at the same time.
+
+## Install
+
+Requires Node.js 20+ and Claude Code already signed in on the machine.
+
+```
+npm install -g github:alleslosen1/claude-web
+```
+
+Or from a local clone: `npm install` then `npm link`. `npm uninstall -g claude-web`
+removes the command again.
