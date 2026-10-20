@@ -60,7 +60,7 @@ export class Runner {
         canUseTool: (toolName, input, opts) => this.askPermission(toolName, input, opts),
       },
     });
-    this.pump();
+    this.done = this.pump();
   }
 
   async pump() {

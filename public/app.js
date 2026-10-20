@@ -61,6 +61,7 @@ function renderSessions() {
         el('div', { class: 'session-meta' }, s.busy ? [el('span', { class: 'dot' }), 'working'] : timeAgo(s.lastModified)),
       );
       btn.onclick = () => openSession(s.id);
+      btn.oncontextmenu = (e) => showSessionMenu(e, s);
       list.append(btn);
     }
   }
@@ -76,6 +77,53 @@ async function newSession() {
   } catch (err) {
     alert(err.message);
   }
+}
+
+// Right-click (or long-press on touch screens) on a session in the sidebar.
+function showSessionMenu(e, session) {
+  e.preventDefault();
+  closeMenu();
+  const menu = el('div', { class: 'menu', role: 'menu' });
+  const del = el('button', { class: 'menu-item danger', type: 'button', role: 'menuitem' }, 'Delete conversation…');
+  del.onclick = () => {
+    closeMenu();
+    deleteSessionUi(session);
+  };
+  menu.append(del);
+  document.body.append(menu);
+  // Keep the menu inside the window.
+  const { width, height } = menu.getBoundingClientRect();
+  menu.style.left = `${Math.min(e.clientX, innerWidth - width - 8)}px`;
+  menu.style.top = `${Math.min(e.clientY, innerHeight - height - 8)}px`;
+  del.focus();
+}
+
+function closeMenu() {
+  document.querySelector('.menu')?.remove();
+}
+
+async function deleteSessionUi(session) {
+  const ok = confirm(
+    `Delete "${session.title || session.id}"?\n\nThis permanently removes the conversation file from this computer. It can't be undone, and it will no longer appear in claude --resume.`,
+  );
+  if (!ok) return;
+  try {
+    await api(`/sessions/${session.id}/delete`, {});
+  } catch (err) {
+    alert(`Couldn't delete: ${err.message}`);
+    return;
+  }
+  if (state.current?.id === session.id) {
+    state.events?.close();
+    state.current = null;
+    setHash();
+    setBusy(false);
+    $('session-title').textContent = 'Pick a session';
+    $('session-cwd').textContent = '';
+    input.disabled = $('send').disabled = true;
+    log.innerHTML = '<div class="empty">Conversation deleted.</div>';
+  }
+  await loadSessions();
 }
 
 // ---------- Opening a session ----------
@@ -588,6 +636,10 @@ $('new-session').onclick = newSession;
 $('stop').onclick = () => state.current && api(`/sessions/${state.current.id}/interrupt`, {}).catch((err) => addNote(err.message, 'error'));
 $('menu').onclick = () => document.body.classList.toggle('nav-open');
 $('scrim').onclick = () => document.body.classList.remove('nav-open');
+document.addEventListener('click', (e) => !e.target.closest('.menu') && closeMenu());
+document.addEventListener('keydown', (e) => e.key === 'Escape' && closeMenu());
+$('session-list').addEventListener('scroll', closeMenu);
+addEventListener('blur', closeMenu);
 $('auto-allow').onchange = async (e) => {
   try {
     await api('/settings', { autoAllow: e.target.checked });

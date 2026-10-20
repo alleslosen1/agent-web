@@ -3,7 +3,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listSessions, getSessionMessages, getSessionInfo } from '@anthropic-ai/claude-agent-sdk';
+import { listSessions, getSessionMessages, getSessionInfo, deleteSession } from '@anthropic-ai/claude-agent-sdk';
 import { Channel } from './channel.js';
 import { Runner } from './runner.js';
 import { runShell, killShell } from './shell.js';
@@ -129,6 +129,24 @@ export async function startServer({ port }) {
       const cwd = await cwdFor(id);
       await assertDir(cwd);
       runShell(channelFor(id), cwd, command);
+      return sendJson(res, { ok: true });
+    }
+
+    if (action === 'delete') {
+      // Stop anything still running for this session first, so it can't write the file again.
+      killShell(channelFor(id));
+      const runner = runners.get(id);
+      if (runner) {
+        runner.close();
+        await Promise.race([runner.done, new Promise((r) => setTimeout(r, 3000))]);
+      }
+      const wasNew = newSessions.delete(id);
+      try {
+        await deleteSession(id);
+      } catch (err) {
+        if (!wasNew) throw httpError(404, err.message || 'Session not found');
+      }
+      channels.delete(id);
       return sendJson(res, { ok: true });
     }
 

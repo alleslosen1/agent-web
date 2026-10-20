@@ -24,6 +24,8 @@ The printed link carries an access token. The server only listens on `127.0.0.1`
   (Git Bash if installed, otherwise cmd; override with `CLAUDE_WEB_SHELL`).
   Its output is shown on the page only; Claude does not see it.
 - **Stop** interrupts Claude or a running `!` command.
+- Right-click a conversation in the sidebar (long-press on touch screens) to delete
+  it. This removes its file from `~/.claude/projects` permanently.
 
 Conversations continued here are saved to the same session files, so
 `claude --resume` in a terminal picks them up. Don't use a session in the terminal
