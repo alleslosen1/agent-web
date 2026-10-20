@@ -1,4 +1,4 @@
-# claude-web
+# claude-web 
 
 A local web UI for your Claude Code terminal sessions. It lists every session under
 `~/.claude/projects`, shows its history, and lets you keep chatting from the browser,
