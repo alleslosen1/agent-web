@@ -3,10 +3,12 @@ import { readFile, stat } from 'node:fs/promises';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listSessions, getSessionMessages, getSessionInfo, deleteSession } from '@anthropic-ai/claude-agent-sdk';
+import { listSessions, getSessionMessages, getSessionInfo, deleteSession, renameSession } from '@anthropic-ai/claude-agent-sdk';
 import { Channel } from './channel.js';
 import { Runner } from './runner.js';
 import { runShell, killShell } from './shell.js';
+import { resolveDroppedPaths } from './droppaths.js';
+import { commandsFor } from './commands.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const STATIC = {
@@ -68,6 +70,11 @@ export async function startServer({ port }) {
       return sendJson(res, settings);
     }
 
+    if (parts[0] === 'resolve-paths' && req.method === 'POST') {
+      const items = Array.isArray(body.items) ? body.items.slice(0, 100) : [];
+      return sendJson(res, { paths: await resolveDroppedPaths(items) });
+    }
+
     if (parts[0] !== 'sessions') throw httpError(404, 'Not found');
 
     if (parts.length === 1 && req.method === 'GET') {
@@ -103,6 +110,12 @@ export async function startServer({ port }) {
         busy: !!runners.get(id)?.busy,
         messages: messages.map((m) => ({ type: m.type, uuid: m.uuid, message: m.message, parent_tool_use_id: m.parent_tool_use_id })),
       });
+    }
+
+    if (action === 'commands' && req.method === 'GET') {
+      const cwd = await cwdFor(id);
+      await assertDir(cwd);
+      return sendJson(res, { commands: await commandsFor(cwd, runners.get(id)) });
     }
 
     if (action === 'events' && req.method === 'GET') {
@@ -148,6 +161,14 @@ export async function startServer({ port }) {
       }
       channels.delete(id);
       return sendJson(res, { ok: true });
+    }
+
+    if (action === 'rename') {
+      const title = String(body.title || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+      if (!title) throw httpError(400, 'Empty title');
+      if (newSessions.has(id)) throw httpError(400, 'Send a first message before renaming this conversation');
+      await renameSession(id, title);
+      return sendJson(res, { ok: true, title });
     }
 
     if (action === 'interrupt') {

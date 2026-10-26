@@ -15,6 +15,7 @@ const state = {
   live: new Map(), // streaming content block index -> { el, text, type }
   shells: new Map(),
   busy: false,
+  commands: [], // slash commands available in the current session's folder
 };
 
 // ---------- API ----------
@@ -84,18 +85,36 @@ function showSessionMenu(e, session) {
   e.preventDefault();
   closeMenu();
   const menu = el('div', { class: 'menu', role: 'menu' });
-  const del = el('button', { class: 'menu-item danger', type: 'button', role: 'menuitem' }, 'Delete conversation…');
-  del.onclick = () => {
-    closeMenu();
-    deleteSessionUi(session);
+  const item = (label, cls, action) => {
+    const b = el('button', { class: `menu-item ${cls}`, type: 'button', role: 'menuitem' }, label);
+    b.onclick = () => {
+      closeMenu();
+      action(session);
+    };
+    return b;
   };
-  menu.append(del);
+  const rename = item('Rename conversation…', '', renameSessionUi);
+  menu.append(rename, item('Delete conversation…', 'danger', deleteSessionUi));
   document.body.append(menu);
   // Keep the menu inside the window.
   const { width, height } = menu.getBoundingClientRect();
   menu.style.left = `${Math.min(e.clientX, innerWidth - width - 8)}px`;
   menu.style.top = `${Math.min(e.clientY, innerHeight - height - 8)}px`;
-  del.focus();
+  rename.focus();
+}
+
+async function renameSessionUi(session) {
+  const title = prompt('New name for this conversation:', session.title || '')?.trim();
+  if (!title || title === session.title) return;
+  try {
+    const result = await api(`/sessions/${session.id}/rename`, { title });
+    session.title = result.title;
+  } catch (err) {
+    alert(`Couldn't rename: ${err.message}`);
+    return;
+  }
+  if (state.current?.id === session.id) $('session-title').textContent = state.current.title = session.title;
+  await loadSessions();
 }
 
 function closeMenu() {
@@ -130,7 +149,8 @@ async function deleteSessionUi(session) {
 
 async function openSession(id, preset) {
   state.events?.close();
-  Object.assign(state, { rendered: new Set(), tools: new Map(), live: new Map(), shells: new Map() });
+  Object.assign(state, { rendered: new Set(), tools: new Map(), live: new Map(), shells: new Map(), commands: [] });
+  closeCommandMenu();
   const known = state.sessions.find((s) => s.id === id);
   state.current = { id, title: known?.title || preset?.title || id, cwd: known?.cwd || preset?.cwd || '' };
   setHash();
@@ -161,6 +181,7 @@ async function openSession(id, preset) {
   const es = new EventSource(`/api/sessions/${id}/events?t=${encodeURIComponent(token)}`);
   es.onmessage = (e) => handleEvent(JSON.parse(e.data));
   state.events = es;
+  loadCommands(id);
 }
 
 // ---------- Live events from the server ----------
@@ -219,6 +240,7 @@ function handleSdk(msg) {
       break;
     case 'system':
       if (msg.subtype === 'compact_boundary') addNote('Conversation compacted');
+      if (msg.subtype === 'commands_changed') loadCommands(state.current.id);
       if (msg.subtype === 'api_retry') addNote(`API error, retrying (attempt ${msg.attempt ?? ''})…`);
       break;
   }
@@ -313,6 +335,9 @@ function renderAssistantBlock(block) {
   }
 }
 
+const USER_FOLD_LINES = 15;
+const USER_PREVIEW_LINES = 6;
+
 function renderUserText(text) {
   const trimmed = text.trim();
   if (!trimmed) return;
@@ -322,7 +347,20 @@ function renderUserText(text) {
     if (plain) log.append(el('div', { class: 'msg meta' }, plain.length > 600 ? plain.slice(0, 600) + '…' : plain));
     return;
   }
-  log.append(el('div', { class: 'msg user' }, text));
+  const lines = text.split('\n');
+  if (lines.length <= USER_FOLD_LINES) {
+    log.append(el('div', { class: 'msg user' }, text));
+    return;
+  }
+  // Long messages (usually pastes) show their first lines until expanded.
+  const preview = `${lines.slice(0, USER_PREVIEW_LINES).join('\n')}\n…`;
+  const body = el('span', {}, preview);
+  const toggle = button(`Show all ${lines.length} lines`, 'link', () => {
+    const open = body.textContent === preview;
+    body.textContent = open ? text : preview;
+    toggle.textContent = open ? 'Show less' : `Show all ${lines.length} lines`;
+  });
+  log.append(el('div', { class: 'msg user' }, [body, el('br'), toggle]));
 }
 
 function renderToolResult(block) {
@@ -480,9 +518,47 @@ function shellExit(ev) {
 
 // ---------- Composer ----------
 
+// Long pastes are shown as "[Pasted text #1 +42 lines]" in the box, like the
+// terminal, and swapped back for the full text when the message is sent.
+const PASTE_MAX_LINES = 10;
+const PASTE_MAX_CHARS = 1000;
+const pastes = { items: new Map(), count: 0 };
+
+function onPaste(e) {
+  const text = e.clipboardData?.getData('text/plain');
+  if (!text) return;
+  const lines = text.split(/\r\n|\r|\n/).length;
+  if (lines <= PASTE_MAX_LINES && text.length <= PASTE_MAX_CHARS) return;
+  e.preventDefault();
+  const n = ++pastes.count;
+  const label = lines > 1 ? `[Pasted text #${n} +${lines} lines]` : `[Pasted text #${n} ${text.length} chars]`;
+  pastes.items.set(label, text.replace(/\r\n?/g, '\n'));
+  input.setRangeText(label, input.selectionStart, input.selectionEnd, 'end');
+  autosize();
+}
+
+// Backspace right after a placeholder removes the whole placeholder.
+function deletePastePlaceholder(e) {
+  if (e.key !== 'Backspace' || input.selectionStart !== input.selectionEnd) return;
+  const before = input.value.slice(0, input.selectionStart);
+  for (const label of pastes.items.keys()) {
+    if (!before.endsWith(label)) continue;
+    e.preventDefault();
+    input.setRangeText('', input.selectionStart - label.length, input.selectionStart, 'end');
+    autosize();
+    return;
+  }
+}
+
+function expandPastes(text) {
+  for (const [label, full] of pastes.items) text = text.split(label).join(full);
+  return text;
+}
+
 async function submit() {
-  const text = input.value.trim();
-  if (!text || !state.current) return;
+  const raw = input.value.trim();
+  if (!raw || !state.current) return;
+  const text = expandPastes(raw);
   input.value = '';
   autosize();
   try {
@@ -491,9 +567,12 @@ async function submit() {
     } else {
       await api(`/sessions/${state.current.id}/send`, { text });
     }
+    pastes.items.clear();
+    pastes.count = 0;
   } catch (err) {
     addNote(err.message, 'error');
-    input.value = text;
+    input.value = raw;
+    autosize();
   }
 }
 
@@ -506,6 +585,173 @@ function setBusy(busy) {
   state.busy = busy;
   $('status').hidden = !busy;
   $('stop').hidden = !busy;
+}
+
+// ---------- Slash command menu ----------
+
+const cmdMenu = { el: null, items: [], index: 0 };
+
+async function loadCommands(id) {
+  try {
+    const { commands } = await api(`/sessions/${id}/commands`);
+    if (state.current?.id !== id) return;
+    state.commands = commands;
+    updateCommandMenu();
+  } catch {
+    // The menu is a convenience; typing a command by hand still works.
+  }
+}
+
+// The text after "/" while the cursor is still inside the command word, else null.
+function slashQuery() {
+  const m = input.value.match(/^\/(\S*)/);
+  if (!m || input.selectionStart !== input.selectionEnd || input.selectionStart > m[0].length) return null;
+  return m[1].toLowerCase();
+}
+
+function matchCommands(q) {
+  const scored = [];
+  for (const c of state.commands) {
+    const names = [c.name, ...c.aliases].map((n) => n.toLowerCase());
+    let score = -1;
+    if (!q || names.some((n) => n.startsWith(q))) score = names.includes(q) ? 0 : 1;
+    else if (names.some((n) => n.split(/[:\-_]/).some((part) => part.startsWith(q)))) score = 2;
+    else if (names.some((n) => n.includes(q)) || c.description.toLowerCase().includes(q)) score = 3;
+    if (score >= 0) scored.push({ c, score });
+  }
+  return scored.sort((a, b) => a.score - b.score || a.c.name.localeCompare(b.c.name)).map((s) => s.c);
+}
+
+function updateCommandMenu() {
+  const q = slashQuery();
+  const items = q === null ? [] : matchCommands(q).slice(0, 200);
+  if (!items.length) return closeCommandMenu();
+  cmdMenu.items = items;
+  cmdMenu.index = 0;
+  if (!cmdMenu.el) {
+    cmdMenu.el = el('div', { class: 'cmd-menu', role: 'listbox' });
+    $('composer').append(cmdMenu.el);
+  }
+  cmdMenu.el.innerHTML = '';
+  items.forEach((c, i) => {
+    const row = el('div', { class: `cmd${i === 0 ? ' active' : ''}`, role: 'option' });
+    row.append(el('span', { class: 'cmd-name' }, `/${c.name}`), el('span', { class: 'cmd-hint' }, c.argumentHint), el('span', { class: 'cmd-desc' }, c.description));
+    // mousedown, not click, so the message box keeps focus.
+    row.onmousedown = (e) => {
+      e.preventDefault();
+      chooseCommand(i);
+    };
+    cmdMenu.el.append(row);
+  });
+  cmdMenu.el.scrollTop = 0;
+}
+
+function moveCommand(delta) {
+  const rows = cmdMenu.el.children;
+  rows[cmdMenu.index]?.classList.remove('active');
+  cmdMenu.index = (cmdMenu.index + delta + rows.length) % rows.length;
+  rows[cmdMenu.index].classList.add('active');
+  rows[cmdMenu.index].scrollIntoView({ block: 'nearest' });
+}
+
+function chooseCommand(i, sendNow = false) {
+  const c = cmdMenu.items[i];
+  if (!c) return;
+  const rest = input.value.replace(/^\/\S*\s*/, '');
+  input.value = `/${c.name} ${rest}`;
+  input.setSelectionRange(c.name.length + 2, c.name.length + 2);
+  closeCommandMenu();
+  autosize();
+  input.focus();
+  if (sendNow) submit();
+}
+
+function closeCommandMenu() {
+  cmdMenu.el?.remove();
+  Object.assign(cmdMenu, { el: null, items: [], index: 0 });
+}
+
+// Returns true when the key was used by the menu.
+function handleCommandKeys(e) {
+  if (!cmdMenu.el || e.isComposing) return false;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    moveCommand(e.key === 'ArrowDown' ? 1 : -1);
+    return true;
+  }
+  if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+    e.preventDefault();
+    // Enter runs a command right away when it takes no arguments and none were typed.
+    const c = cmdMenu.items[cmdMenu.index];
+    const nothingTyped = !input.value.replace(/^\/\S*/, '').trim();
+    chooseCommand(cmdMenu.index, e.key === 'Enter' && !c.argumentHint && nothingTyped);
+    return true;
+  }
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closeCommandMenu();
+    return true;
+  }
+  return false;
+}
+
+// ---------- Dropping files from File Explorer ----------
+
+const main = document.querySelector('main');
+let dragDepth = 0;
+
+function hasFiles(e) {
+  return [...(e.dataTransfer?.types || [])].includes('Files');
+}
+
+function endDrag() {
+  dragDepth = 0;
+  main.classList.remove('dropping');
+}
+
+async function onDrop(e) {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  endDrag();
+  if (!state.current) return;
+  // Read everything now: the browser empties dataTransfer once this handler awaits.
+  const items = [...e.dataTransfer.items]
+    .filter((i) => i.kind === 'file')
+    .map((i) => {
+      const file = i.getAsFile();
+      const entry = i.webkitGetAsEntry?.();
+      return { name: file?.name || entry?.name, size: file?.size ?? 0, lastModified: file?.lastModified ?? 0, dir: !!entry?.isDirectory };
+    })
+    .filter((item) => item.name);
+  if (!items.length) return;
+
+  let paths;
+  try {
+    ({ paths } = await api('/resolve-paths', { items }));
+  } catch (err) {
+    addNote(err.message, 'error');
+    return;
+  }
+  const found = paths.filter((p) => p.path).map((p) => (/\s/.test(p.path) ? `"${p.path}"` : p.path));
+  const missing = paths.filter((p) => !p.path).map((p) => p.name);
+  if (found.length) insertAtCursor(found.join(' '));
+  if (missing.length) {
+    addNote(
+      `Couldn't find where ${missing.join(', ')} ${missing.length > 1 ? 'are' : 'is'} on disk. Drag from a File Explorer window, or select the file and press Ctrl+Shift+C ("Copy as path"), then paste.`,
+      'error',
+    );
+    scrollToBottom(true);
+  }
+}
+
+function insertAtCursor(text) {
+  if (document.activeElement !== input) input.setSelectionRange(input.value.length, input.value.length);
+  const start = input.selectionStart;
+  const before = input.value.slice(0, start);
+  const lead = before && !/\s$/.test(before) ? ' ' : '';
+  input.setRangeText(`${lead}${text} `, start, input.selectionEnd, 'end');
+  input.focus();
+  autosize();
 }
 
 // ---------- Helpers ----------
@@ -626,12 +872,30 @@ $('composer').onsubmit = (e) => {
   submit();
 };
 input.addEventListener('keydown', (e) => {
+  if (handleCommandKeys(e)) return;
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     submit();
   }
+  deletePastePlaceholder(e);
 });
-input.addEventListener('input', autosize);
+input.addEventListener('input', () => {
+  autosize();
+  updateCommandMenu();
+});
+input.addEventListener('click', updateCommandMenu);
+input.addEventListener('blur', closeCommandMenu);
+input.addEventListener('paste', onPaste);
+// Without these, a file dropped anywhere on the page would open in the tab and leave the chat.
+addEventListener('dragover', (e) => hasFiles(e) && e.preventDefault());
+addEventListener('drop', (e) => hasFiles(e) && e.preventDefault());
+main.addEventListener('dragenter', (e) => {
+  if (!hasFiles(e) || !state.current) return;
+  dragDepth++;
+  main.classList.add('dropping');
+});
+main.addEventListener('dragleave', (e) => hasFiles(e) && --dragDepth <= 0 && endDrag());
+main.addEventListener('drop', onDrop);
 $('new-session').onclick = newSession;
 $('stop').onclick = () => state.current && api(`/sessions/${state.current.id}/interrupt`, {}).catch((err) => addNote(err.message, 'error'));
 $('menu').onclick = () => document.body.classList.toggle('nav-open');

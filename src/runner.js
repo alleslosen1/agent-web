@@ -1,5 +1,6 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { randomUUID } from 'node:crypto';
+import { storeCommands, learnTerminalOnly } from './commands.js';
 
 const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
@@ -66,6 +67,8 @@ export class Runner {
   async pump() {
     try {
       for await (const msg of this.query) {
+        if (msg.type === 'system' && msg.subtype === 'init') learnTerminalOnly(msg.terminal_slash_commands);
+        if (msg.type === 'system' && msg.subtype === 'commands_changed') storeCommands(this.cwd, msg.commands);
         this.channel.emit({ kind: 'sdk', msg });
         if (msg.type === 'result') {
           this.setBusy(false);

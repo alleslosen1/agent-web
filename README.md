@@ -24,8 +24,17 @@ The printed link carries an access token. The server only listens on `127.0.0.1`
   (Git Bash if installed, otherwise cmd; override with `CLAUDE_WEB_SHELL`).
   Its output is shown on the page only; Claude does not see it.
 - **Stop** interrupts Claude or a running `!` command.
-- Right-click a conversation in the sidebar (long-press on touch screens) to delete
-  it. This removes its file from `~/.claude/projects` permanently.
+- Right-click a conversation in the sidebar (long-press on touch screens) to rename
+  or delete it. Renaming works like `/rename` in the terminal; deleting removes its
+  file from `~/.claude/projects` permanently.
+- Drag files or folders from File Explorer onto the chat to insert their full paths.
+  Browsers don't reveal where a dropped file lives, so claude-web looks it up among
+  the items selected in open Explorer windows, plus the Desktop and Downloads.
+- Type `/` at the start of a message for a menu of the slash commands and skills
+  available in that conversation's folder (filter by typing, arrows to move, Tab to
+  fill in, Enter to run a command that takes no arguments, Esc to close).
+- Long pastes collapse to `[Pasted text #1 +42 lines]` in the message box, like the
+  terminal, and are sent in full.
 
 Conversations continued here are saved to the same session files, so
 `claude --resume` in a terminal picks them up. Don't use a session in the terminal
