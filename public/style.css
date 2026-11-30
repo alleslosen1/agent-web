@@ -102,6 +102,17 @@ body[data-profile="gemini"] { --accent: var(--gemini); --accent-text: var(--gemi
   padding: 1px 8px;
   white-space: nowrap;
 }
+.handoff-btn {
+  white-space: nowrap;
+  color: var(--target-tone, var(--text));
+  border-color: color-mix(in srgb, var(--target-tone, var(--border)) 45%, var(--border));
+}
+.handoff-btn[data-target="gemini"] { --target-tone: var(--gemini); }
+.handoff-btn[data-target="claude"] { --target-tone: var(--claude); }
+.handoff-btn:hover:not(:disabled) {
+  border-color: var(--target-tone, var(--muted));
+  background: color-mix(in srgb, var(--target-tone, var(--text)) 10%, transparent);
+}
 .warn { color: var(--danger); font-size: 13px; }
 .session-list { overflow-y: auto; flex: 1; padding: 6px 0 16px; }
 .group-label {

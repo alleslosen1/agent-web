@@ -113,7 +113,9 @@ function showSessionMenu(e, session) {
     return b;
   };
   const rename = item('Rename conversation…', '', renameSessionUi);
-  menu.append(rename, item('Delete conversation…', 'danger', deleteSessionUi));
+  const target = (session.profile || 'claude') === 'claude' ? 'gemini' : 'claude';
+  const relay = item(`Continue in ${PROFILE_LABELS[target]}`, '', handoffSession);
+  menu.append(relay, rename, item('Delete conversation…', 'danger', deleteSessionUi));
   document.body.append(menu);
   // Keep the menu inside the window.
   const { width, height } = menu.getBoundingClientRect();
@@ -165,6 +167,7 @@ function closeCurrent(message) {
   $('session-title').textContent = 'Pick a session';
   $('session-cwd').textContent = '';
   $('model-badge').hidden = true;
+  $('handoff').hidden = true;
   input.disabled = $('send').disabled = true;
   log.innerHTML = `<div class="empty">${esc(message)}</div>`;
 }
@@ -190,6 +193,44 @@ function showModelBadge() {
   const gemini = state.current?.profile === 'gemini';
   badge.hidden = !gemini;
   if (gemini) badge.textContent = state.current?.model || state.gemini?.model || 'Gemini';
+}
+
+function updateHandoffButton() {
+  const btn = $('handoff');
+  if (!state.current || !state.current.hasMessages) {
+    btn.hidden = true;
+    return;
+  }
+  const target = state.current.profile === 'gemini' ? 'claude' : 'gemini';
+  btn.hidden = false;
+  btn.disabled = false;
+  btn.dataset.target = target;
+  btn.textContent = `→ ${PROFILE_LABELS[target]}`;
+  btn.title = `Continue this conversation in a new ${PROFILE_LABELS[target]} session`;
+}
+
+async function handoffSession(session) {
+  const source = session.profile || 'claude';
+  const target = source === 'claude' ? 'gemini' : 'claude';
+  const btn = $('handoff');
+  if (!btn.hidden) btn.disabled = true;
+  try {
+    const res = await api(`/sessions/${session.id}/handoff`, { target, title: session.title || '' });
+    setProfile(target, { keepCurrent: true });
+    await openSession(res.id, { title: `Relay from ${PROFILE_LABELS[source]}`, cwd: res.cwd });
+    log.querySelector('.start-hint')?.remove();
+    addNote(
+      `Handoff brief prepared from ${PROFILE_LABELS[source]} ("${session.title || session.id}") — review below or press Enter to send.`,
+    );
+    input.value = res.prompt;
+    autosize();
+    input.scrollTop = 0;
+    input.focus();
+  } catch (err) {
+    alert(`Couldn't hand off: ${err.message}`);
+  } finally {
+    updateHandoffButton();
+  }
 }
 
 // ---------- Opening a session ----------
@@ -225,8 +266,10 @@ async function openSession(id, preset) {
   if (data.cwd) $('session-cwd').textContent = state.current.cwd = data.cwd;
   state.current.profile = data.profile || 'claude';
   state.current.model = data.model || null;
+  state.current.hasMessages = data.messages.length > 0;
   if (state.current.profile !== state.profile) setProfile(state.current.profile, { keepCurrent: true });
   showModelBadge();
+  updateHandoffButton();
   for (const m of data.messages) renderMessage(m);
   if (!data.messages.length) log.append(el('div', { class: 'msg note start-hint' }, 'No messages yet. Say something to start.'));
   setBusy(data.busy);
@@ -766,6 +809,10 @@ async function submit() {
     } else {
       const payload = attached.map(({ mediaType, data }) => ({ mediaType, data }));
       await api(`/sessions/${state.current.id}/send`, { text, ...(payload.length ? { images: payload } : {}) });
+      if (!state.current.hasMessages) {
+        state.current.hasMessages = true;
+        updateHandoffButton();
+      }
     }
     pastes.items.clear();
     pastes.count = 0;
@@ -1115,6 +1162,7 @@ main.addEventListener('dragenter', (e) => {
 main.addEventListener('dragleave', (e) => hasFiles(e) && --dragDepth <= 0 && endDrag());
 main.addEventListener('drop', onDrop);
 $('new-session').onclick = newSession;
+$('handoff').onclick = () => state.current && handoffSession(state.current);
 for (const b of document.querySelectorAll('#profile-switch button')) {
   b.onclick = () => b.dataset.profile !== state.profile && setProfile(b.dataset.profile);
 }

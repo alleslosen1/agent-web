@@ -8,6 +8,7 @@ import { runShell, killShell } from './shell.js';
 import { resolveDroppedPaths } from './droppaths.js';
 import { claudeProvider } from './providers/claude.js';
 import { geminiProvider } from './providers/gemini.js';
+import { buildHandoffBrief } from './handoff.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const STATIC = {
@@ -248,6 +249,31 @@ export async function startServer({ port }) {
       const provider = await providerFor(id);
       await provider.renameSession(id, title);
       return sendJson(res, { ok: true, title });
+    }
+
+    if (action === 'handoff') {
+      if (newSessions.has(id)) throw httpError(400, 'Send a message before handing off this conversation');
+      const sourceProfile = await profileFor(id);
+      const targetProfile = body.target === 'claude' || body.target === 'gemini'
+        ? body.target
+        : sourceProfile === 'claude' ? 'gemini' : 'claude';
+      const cwd = await cwdFor(id);
+      await assertDir(cwd);
+      const sourceProvider = PROVIDERS[sourceProfile] || claudeProvider;
+      const history = await sourceProvider.getMessages(id);
+      const prompt = await buildHandoffBrief({
+        sessionId: id,
+        sourceProfile,
+        targetProfile,
+        title: String(body.title || '').trim(),
+        cwd,
+        messages: history.messages,
+      });
+      const newId = randomUUID();
+      const resolved = path.resolve(cwd);
+      newSessions.set(newId, { cwd: resolved, profile: targetProfile });
+      sessionProfiles.set(newId, targetProfile);
+      return sendJson(res, { id: newId, cwd: resolved, profile: targetProfile, prompt });
     }
 
     if (action === 'interrupt') {
