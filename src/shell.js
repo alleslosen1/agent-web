@@ -15,7 +15,7 @@ function findGitBash() {
 }
 
 function resolveShell() {
-  const configured = process.env.CLAUDE_WEB_SHELL;
+  const configured = process.env.AGENT_WEB_SHELL || process.env.CLAUDE_WEB_SHELL;
   if (configured) {
     const name = path.basename(configured).toLowerCase();
     if (name.startsWith('cmd')) return { name: 'cmd', build: (c) => [c, [], { shell: true }] };

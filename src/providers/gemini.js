@@ -13,11 +13,11 @@ const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const AGY_DIR = path.join(os.homedir(), '.gemini', 'antigravity-cli');
 const DB_PATH = path.join(AGY_DIR, 'conversation_summaries.db');
 const BRAIN_DIR = path.join(AGY_DIR, 'brain');
-const WEB_DIR = path.join(os.homedir(), '.claude-web');
+const WEB_DIR = path.join(os.homedir(), '.agent-web');
 const TITLES_FILE = path.join(WEB_DIR, 'agy-titles.json');
-const IMAGE_DIR = path.join(os.tmpdir(), 'claude-web-images');
+const IMAGE_DIR = path.join(os.tmpdir(), 'agent-web-images');
 
-const AGY_BIN = process.env.CLAUDE_WEB_AGY || 'agy';
+const AGY_BIN = process.env.AGENT_WEB_AGY || process.env.CLAUDE_WEB_AGY || 'agy';
 const AGY_MODEL = process.env.AGY_MODEL || process.env.GEMINI_MODEL || '';
 const AGY_EFFORT = process.env.AGY_EFFORT || '';
 

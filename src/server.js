@@ -281,7 +281,7 @@ export async function startServer({ port }) {
         return res.end(await readFile(path.join(PUBLIC_DIR, file)));
       }
       if (!url.pathname.startsWith('/api/')) throw httpError(404, 'Not found');
-      if (!authorized(req, url)) throw httpError(401, 'Missing or wrong access token. Open the link printed by claude-web.');
+      if (!authorized(req, url)) throw httpError(401, 'Missing or wrong access token. Open the link printed by agent-web.');
       await handleApi(req, res, url);
     } catch (err) {
       if (res.headersSent) return res.end();

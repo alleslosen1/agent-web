@@ -3,8 +3,8 @@ const log = $('log');
 const input = $('input');
 
 const hash = new URLSearchParams(location.hash.slice(1));
-const token = hash.get('t') || readStored('claude-web-token');
-if (token) writeStored('claude-web-token', token);
+const token = hash.get('t') || readStored('agent-web-token') || readStored('claude-web-token');
+if (token) writeStored('agent-web-token', token);
 
 const state = {
   sessions: [],
@@ -16,7 +16,7 @@ const state = {
   shells: new Map(),
   busy: false,
   commands: [], // slash commands available in the current session's folder
-  profile: readLocal('claude-web-profile') === 'gemini' ? 'gemini' : 'claude',
+  profile: (readLocal('agent-web-profile') || readLocal('claude-web-profile')) === 'gemini' ? 'gemini' : 'claude',
   gemini: null, // { available, model, mode } from the server
 };
 document.body.dataset.profile = state.profile;
@@ -64,7 +64,7 @@ function renderSessions() {
         el('code', {}, 'agy'),
         ') was not found in PATH. Install and sign in to ',
         el('code', {}, 'agy'),
-        ', then restart claude-web.',
+        ', then restart agent-web.',
       ]),
     );
   }
@@ -174,7 +174,7 @@ function closeCurrent(message) {
 function setProfile(profile, { keepCurrent = false } = {}) {
   state.profile = profile;
   document.body.dataset.profile = profile;
-  writeLocal('claude-web-profile', profile);
+  writeLocal('agent-web-profile', profile);
   input.placeholder = `Message ${PROFILE_LABELS[profile]}, or ! for a shell command`;
   for (const b of document.querySelectorAll('#profile-switch button')) {
     b.setAttribute('aria-checked', String(b.dataset.profile === profile));
@@ -1135,7 +1135,7 @@ $('auto-allow').onchange = async (e) => {
 };
 
 if (!token) {
-  log.innerHTML = '<div class="empty">Missing access token. Open the link that <code>claude-web</code> printed in the terminal.</div>';
+  log.innerHTML = '<div class="empty">Missing access token. Open the link that <code>agent-web</code> printed in the terminal.</div>';
 } else {
   setProfile(state.profile);
   try {

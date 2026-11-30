@@ -1,7 +1,7 @@
 {
-  "name": "claude-web",
+  "name": "agent-web",
   "version": "0.1.0",
-  "description": "Local web UI for browsing and continuing Claude Code terminal sessions",
+  "description": "Local web UI for browsing and continuing Claude Code and Antigravity (Gemini) CLI sessions",
   "private": true,
   "repository": {
     "type": "git",
@@ -9,7 +9,7 @@
   },
   "type": "module",
   "bin": {
-    "claude-web": "bin/claude-web.js"
+    "agent-web": "bin/agent-web.js"
   },
   "files": [
     "bin",
@@ -17,7 +17,7 @@
     "public"
   ],
   "scripts": {
-    "start": "node bin/claude-web.js"
+    "start": "node bin/agent-web.js"
   },
   "engines": {
     "node": ">=20"
