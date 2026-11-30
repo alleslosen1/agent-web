@@ -75,24 +75,26 @@ aside {
 }
 body[data-profile="gemini"] { --accent: var(--gemini); --accent-text: var(--gemini-text); }
 
-/* Plain text labels: the active profile in full colour, the other faded. */
-.profile-switch { display: flex; align-items: baseline; gap: 14px; flex-shrink: 0; }
+/* Borderless logo tabs: the active logo in full colour, the other faded. */
+.profile-switch { display: flex; align-items: center; gap: 14px; flex-shrink: 0; }
 .profile-switch button {
-  font: inherit;
-  font-size: 15px;
-  font-weight: 650;
-  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
   border: 0;
   background: none;
   color: var(--tone);
-  opacity: .4;
+  opacity: .35;
   cursor: pointer;
+  transition: opacity .15s ease, transform .15s ease;
 }
+.profile-logo { width: 22px; height: 22px; display: block; }
 .profile-switch [data-profile="claude"] { --tone: var(--claude); }
 .profile-switch [data-profile="gemini"] { --tone: var(--gemini); }
-.profile-switch button:hover { opacity: .75; }
-.profile-switch button[aria-checked="true"] { opacity: 1; cursor: default; }
-.profile-switch button:focus-visible { outline: 2px solid var(--tone); outline-offset: 3px; border-radius: 3px; }
+.profile-switch button:hover { opacity: .75; transform: scale(1.06); }
+.profile-switch button[aria-checked="true"] { opacity: 1; cursor: default; transform: none; }
+.profile-switch button:focus-visible { outline: 2px solid var(--tone); outline-offset: 3px; border-radius: 4px; }
 
 .model-badge {
   font: 12px var(--mono);

@@ -11,8 +11,30 @@
     <aside id="sidebar">
       <div class="sidebar-head">
         <div id="profile-switch" class="profile-switch" role="radiogroup" aria-label="Model profile">
-          <button type="button" role="radio" data-profile="claude">Claude</button>
-          <button type="button" role="radio" data-profile="gemini">Gemini</button>
+          <button type="button" role="radio" data-profile="claude" title="Claude" aria-label="Claude">
+            <svg class="profile-logo" viewBox="0 0 24 24" aria-hidden="true">
+              <g fill="currentColor">
+                <circle cx="12" cy="12" r="2.6"/>
+                <rect x="11.15" y="1.6" width="1.7" height="9.2" rx="0.85" transform="rotate(12 12 12)"/>
+                <rect x="11.15" y="3.1" width="1.7" height="7.8" rx="0.85" transform="rotate(42 12 12)"/>
+                <rect x="11.15" y="1.8" width="1.7" height="9.0" rx="0.85" transform="rotate(72 12 12)"/>
+                <rect x="11.15" y="2.8" width="1.7" height="8.0" rx="0.85" transform="rotate(102 12 12)"/>
+                <rect x="11.15" y="1.6" width="1.7" height="9.2" rx="0.85" transform="rotate(132 12 12)"/>
+                <rect x="11.15" y="3.0" width="1.7" height="7.8" rx="0.85" transform="rotate(162 12 12)"/>
+                <rect x="11.15" y="1.7" width="1.7" height="9.1" rx="0.85" transform="rotate(192 12 12)"/>
+                <rect x="11.15" y="3.1" width="1.7" height="7.8" rx="0.85" transform="rotate(222 12 12)"/>
+                <rect x="11.15" y="1.6" width="1.7" height="9.2" rx="0.85" transform="rotate(252 12 12)"/>
+                <rect x="11.15" y="2.9" width="1.7" height="7.9" rx="0.85" transform="rotate(282 12 12)"/>
+                <rect x="11.15" y="1.8" width="1.7" height="9.0" rx="0.85" transform="rotate(312 12 12)"/>
+                <rect x="11.15" y="3.0" width="1.7" height="7.8" rx="0.85" transform="rotate(342 12 12)"/>
+              </g>
+            </svg>
+          </button>
+          <button type="button" role="radio" data-profile="gemini" title="Gemini" aria-label="Gemini">
+            <svg class="profile-logo" viewBox="0 0 24 24" aria-hidden="true">
+              <path fill="currentColor" d="M12 1.5C12.45 7.45 16.55 11.55 22.5 12C16.55 12.45 12.45 16.55 12 22.5C11.55 16.55 7.45 12.45 1.5 12C7.45 11.55 11.55 7.45 12 1.5Z"/>
+            </svg>
+          </button>
         </div>
         <button id="new-session" class="btn small" type="button">+ New</button>
       </div>

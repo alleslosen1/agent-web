@@ -1,7 +1,11 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
+import { execFile } from 'node:child_process';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
@@ -10,6 +14,7 @@ const PROBE_TIMEOUT_MS = 20 * 1000;
 
 const CLAUDE_PROJECTS_DIR = path.join(os.homedir(), '.claude', 'projects');
 const AGY_BRAIN_DIR = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain');
+const AGY_BIN = process.env.AGENT_WEB_AGY || process.env.CLAUDE_WEB_AGY || 'agy';
 
 const cache = new Map(); // profile -> { at, data }
 const inflight = new Map(); // profile -> Promise
@@ -163,7 +168,44 @@ export function recordClaudeRateLimit(info) {
   cache.set('claude', { at: Date.now(), data: base });
 }
 
-// ---------- Gemini (agy) local 5-hour & 7-day usage ----------
+// ---------- Gemini (agy) quota via `agy -p "/usage"`, with local fallback ----------
+
+function parseAgyBucket(bucket) {
+  if (!bucket || typeof bucket.remaining_fraction !== 'number') return null;
+  const used = Math.max(0, Math.min(100, Math.round((1 - bucket.remaining_fraction) * 100)));
+  const reset = bucket.reset_time && !String(bucket.reset_time).startsWith('1970-') ? bucket.reset_time : null;
+  return { percent: used, resetsAt: reset };
+}
+
+async function fetchAgyQuotaUsage() {
+  try {
+    const { stdout } = await execFileAsync(
+      AGY_BIN,
+      ['-p', '/usage', '--output-format', 'json', '--disable-slash-commands=false'],
+      { windowsHide: true, timeout: PROBE_TIMEOUT_MS },
+    );
+    const jsonLine = stdout.trim().split(/\r?\n/).reverse().find((l) => l.trim().startsWith('{'));
+    if (!jsonLine) return null;
+    const parsed = JSON.parse(jsonLine);
+    const groups = parsed?.command?.data?.groups;
+    if (!Array.isArray(groups)) return null;
+    const geminiGroup = groups.find((g) => /gemini/i.test(g.name || '')) || groups[0];
+    const buckets = geminiGroup?.buckets || [];
+    const fiveHour = parseAgyBucket(buckets.find((b) => b.window === '5h' || /5h|five/i.test(b.id || b.name || '')));
+    const weekly = parseAgyBucket(buckets.find((b) => b.window === 'weekly' || /week/i.test(b.id || b.name || '')));
+    if (!fiveHour && !weekly) return null;
+    return {
+      profile: 'gemini',
+      kind: 'quota',
+      label: geminiGroup?.name || 'Gemini Models',
+      fiveHour,
+      weekly,
+      updatedAt: Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
 
 async function scanAgyLocalUsage() {
   const now = Date.now();
@@ -219,7 +261,7 @@ export async function getUsage(profile, { refresh = false, runners } = {}) {
     const task = (async () => {
       let data;
       if (key === 'gemini') {
-        data = await scanAgyLocalUsage();
+        data = (await fetchAgyQuotaUsage()) || (await scanAgyLocalUsage());
       } else {
         const activeClaude = runners ? [...runners.values()].find((r) => r.profile === 'claude' && !r.closed) : null;
         data = (await fetchClaudeSdkUsage(activeClaude)) || (await scanClaudeLocalUsage());
