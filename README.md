@@ -69,7 +69,7 @@ in the terminal and the web page at the same time.
 Requires Node.js 20+ and Claude Code and/or Antigravity CLI (`agy`) signed in on the machine.
 
 ```
-npm install -g github:alleslosen1/claude-web
+npm install -g github:alleslosen1/agent-web
 ```
 
 Or from a local clone: `npm install` then `npm link`. `npm uninstall -g agent-web`
