@@ -283,6 +283,37 @@ export async function startServer({ port }) {
       return sendJson(res, { id: newId, cwd: resolved, profile: targetProfile, prompt });
     }
 
+    if (action === 'fork') {
+      if (newSessions.has(id)) throw httpError(400, 'Send a message before forking this conversation');
+      const profile = await profileFor(id);
+      const cwd = await cwdFor(id);
+      await assertDir(cwd);
+      const provider = PROVIDERS[profile] || claudeProvider;
+      const baseTitle = String(body.title || '').trim();
+      const forkTitle = baseTitle ? `${baseTitle} (fork)` : undefined;
+
+      if (typeof provider.forkSession === 'function') {
+        const { sessionId: newId } = await provider.forkSession(id, forkTitle);
+        sessionProfiles.set(newId, profile);
+        return sendJson(res, { mode: 'native', id: newId, cwd: path.resolve(cwd), profile, title: forkTitle || '' });
+      }
+
+      const history = await provider.getMessages(id);
+      const prompt = await buildHandoffBrief({
+        sessionId: id,
+        sourceProfile: profile,
+        targetProfile: profile,
+        title: baseTitle,
+        cwd,
+        messages: history.messages,
+      });
+      const newId = randomUUID();
+      const resolved = path.resolve(cwd);
+      newSessions.set(newId, { cwd: resolved, profile });
+      sessionProfiles.set(newId, profile);
+      return sendJson(res, { mode: 'brief', id: newId, cwd: resolved, profile, title: forkTitle || 'Forked session', prompt });
+    }
+
     if (action === 'interrupt') {
       killShell(channelFor(id));
       await runners.get(id)?.interrupt();

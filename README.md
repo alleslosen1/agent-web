@@ -55,6 +55,10 @@ signed-in **Claude Code** CLI (`src/providers/claude.js`) and your signed-in
   `AGENT_WEB_AGY` (custom path to `agy`).
 - **Auto-allow** runs `agy` with `--dangerously-skip-permissions` when checked, or
   `--sandbox` when unchecked.
+- **Fork conversation:** Click **Fork** in the top bar (or right-click any
+  conversation in the sidebar) to branch it — Claude performs a native transcript
+  fork (`forkSession`), while Gemini prepares a fresh branch pre-filled with a
+  compact context brief.
 - **Continue in Gemini / Claude relay:** Click **→ Gemini** / **→ Claude** in the
   top bar (or right-click any conversation in the sidebar) to prepare a compact
   handoff brief (active request, project memory notes, recent files/tool state,

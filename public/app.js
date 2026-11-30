@@ -114,9 +114,10 @@ function showSessionMenu(e, session) {
     return b;
   };
   const rename = item('Rename conversation…', '', renameSessionUi);
+  const fork = item('Fork conversation', '', forkSessionUi);
   const target = (session.profile || 'claude') === 'claude' ? 'gemini' : 'claude';
   const relay = item(`Continue in ${PROFILE_LABELS[target]}`, '', handoffSession);
-  menu.append(relay, rename, item('Delete conversation…', 'danger', deleteSessionUi));
+  menu.append(fork, relay, rename, item('Delete conversation…', 'danger', deleteSessionUi));
   document.body.append(menu);
   // Keep the menu inside the window.
   const { width, height } = menu.getBoundingClientRect();
@@ -168,6 +169,7 @@ function closeCurrent(message) {
   $('session-title').textContent = 'Pick a session';
   $('session-cwd').textContent = '';
   $('model-badge').hidden = true;
+  $('fork').hidden = true;
   $('handoff').hidden = true;
   input.disabled = $('send').disabled = true;
   log.innerHTML = `<div class="empty">${esc(message)}</div>`;
@@ -200,16 +202,50 @@ function showModelBadge() {
 
 function updateHandoffButton() {
   const btn = $('handoff');
+  const forkBtn = $('fork');
   if (!state.current || !state.current.hasMessages) {
     btn.hidden = true;
+    forkBtn.hidden = true;
     return;
   }
+  forkBtn.hidden = false;
+  forkBtn.disabled = false;
+  forkBtn.title =
+    state.current.profile === 'gemini'
+      ? 'Fork this conversation into a new Gemini branch (via context brief)'
+      : 'Fork this conversation into a new Claude branch';
   const target = state.current.profile === 'gemini' ? 'claude' : 'gemini';
   btn.hidden = false;
   btn.disabled = false;
   btn.dataset.target = target;
   btn.textContent = `→ ${PROFILE_LABELS[target]}`;
   btn.title = `Continue this conversation in a new ${PROFILE_LABELS[target]} session`;
+}
+
+async function forkSessionUi(session) {
+  const forkBtn = $('fork');
+  if (!forkBtn.hidden) forkBtn.disabled = true;
+  try {
+    const res = await api(`/sessions/${session.id}/fork`, { title: session.title || '' });
+    if (res.mode === 'native') {
+      await loadSessions();
+      await openSession(res.id, { title: res.title || `${session.title || session.id} (fork)`, cwd: res.cwd });
+      addNote(`Forked from "${session.title || session.id}".`);
+    } else {
+      setProfile(res.profile, { keepCurrent: true });
+      await openSession(res.id, { title: res.title || 'Forked session', cwd: res.cwd });
+      log.querySelector('.start-hint')?.remove();
+      addNote(`Fork brief prepared from "${session.title || session.id}" — review below or press Enter to start the branch.`);
+      input.value = res.prompt;
+      autosize();
+      input.scrollTop = 0;
+      input.focus();
+    }
+  } catch (err) {
+    alert(`Couldn't fork: ${err.message}`);
+  } finally {
+    updateHandoffButton();
+  }
 }
 
 async function handoffSession(session) {
@@ -1265,6 +1301,7 @@ main.addEventListener('dragenter', (e) => {
 main.addEventListener('dragleave', (e) => hasFiles(e) && --dragDepth <= 0 && endDrag());
 main.addEventListener('drop', onDrop);
 $('new-session').onclick = newSession;
+$('fork').onclick = () => state.current && forkSessionUi(state.current);
 $('handoff').onclick = () => state.current && handoffSession(state.current);
 $('usage-refresh').onclick = () => loadUsage(true);
 for (const b of document.querySelectorAll('#profile-switch button')) {

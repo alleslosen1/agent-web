@@ -1,4 +1,4 @@
-import { listSessions, getSessionMessages, getSessionInfo, deleteSession, renameSession } from '@anthropic-ai/claude-agent-sdk';
+import { listSessions, getSessionMessages, getSessionInfo, deleteSession, renameSession, forkSession } from '@anthropic-ai/claude-agent-sdk';
 import { Runner } from '../runner.js';
 import { commandsFor } from '../commands.js';
 
@@ -52,6 +52,11 @@ export const claudeProvider = {
 
   async renameSession(id, title) {
     await renameSession(id, title);
+  },
+
+  async forkSession(id, title) {
+    const opts = title ? { title } : undefined;
+    return forkSession(id, opts);
   },
 
   async commandsFor(cwd, runner) {

@@ -223,9 +223,12 @@ export async function buildHandoffBrief({ sessionId, sourceProfile, targetProfil
     getGitStatus(cwd),
   ]);
 
+  const isFork = sourceProfile === targetProfile;
   const sections = [];
   sections.push(
-    `Handoff from ${srcLabel} to ${dstLabel} — continuing "${title || sessionId}" in \`${cwd || ''}\`.`,
+    isFork
+      ? `Forked from ${srcLabel} conversation "${title || sessionId}" in \`${cwd || ''}\`.`
+      : `Handoff from ${srcLabel} to ${dstLabel} — continuing "${title || sessionId}" in \`${cwd || ''}\`.`,
   );
   if (hitLimit) {
     sections.push(`Note: ${srcLabel} stopped mid-task due to a usage/rate limit.`);
@@ -278,7 +281,9 @@ export async function buildHandoffBrief({ sessionId, sourceProfile, targetProfil
   }
 
   sections.push(
-    `## Instructions\nFirst verify the actual current state of the files (and any in-flight work) on disk before making edits. Respect every constraint above and continue from where ${srcLabel} left off.`,
+    isFork
+      ? `## Instructions\nYou are continuing in a new branch forked from the conversation above. First verify the actual current state of the files on disk, respect every constraint above, and continue from here.`
+      : `## Instructions\nFirst verify the actual current state of the files (and any in-flight work) on disk before making edits. Respect every constraint above and continue from where ${srcLabel} left off.`,
   );
 
   return sections.join('\n\n');
