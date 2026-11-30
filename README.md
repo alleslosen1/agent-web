@@ -19,7 +19,8 @@ The printed link carries an access token. The server only listens on `127.0.0.1`
 - Type a message and press Enter. Claude runs on this machine with your normal
   Claude Code settings, permissions and CLAUDE.md files.
 - When Claude needs approval, the page shows **Allow / Always allow / Deny**.
-  **Auto-allow** in the top bar approves every tool call until you turn it off.
+  **Auto-allow** in the top bar is on by default and approves every tool call;
+  untick it to be asked before each one.
 - Start a message with `!` to run a shell command directly in the session folder
   (Git Bash if installed, otherwise cmd; override with `CLAUDE_WEB_SHELL`).
   Its output is shown on the page only; Claude does not see it.
@@ -33,8 +34,26 @@ The printed link carries an access token. The server only listens on `127.0.0.1`
 - Type `/` at the start of a message for a menu of the slash commands and skills
   available in that conversation's folder (filter by typing, arrows to move, Tab to
   fill in, Enter to run a command that takes no arguments, Esc to close).
+- Paste an image (e.g. a screenshot) to attach it: it shows as `[Image #1]` in the
+  message box with a thumbnail above, and is sent with the message. Large images
+  are scaled down to the size Claude uses.
 - Long pastes collapse to `[Pasted text #1 +42 lines]` in the message box, like the
   terminal, and are sent in full.
+
+## Gemini tab (Antigravity CLI)
+
+The **Claude / Gemini** switch at the top of the sidebar switches between your
+signed-in **Claude Code** CLI (`src/providers/claude.js`) and your signed-in
+**Antigravity** (`agy`) CLI (`src/providers/gemini.js`) — no API key required.
+
+- Each tab shows its own conversation list (Claude sessions from `~/.claude/projects`,
+  Gemini sessions from `~/.gemini/antigravity-cli`), and conversations stay in sync
+  with `claude --resume` and `agy --resume`.
+- Optional environment overrides for the Gemini tab: `AGY_MODEL` (defaults to your
+  `agy` CLI default), `AGY_EFFORT` (`low`, `medium`, `high`, `xhigh`, `max`), and
+  `CLAUDE_WEB_AGY` (custom path to `agy`).
+- **Auto-allow** runs `agy` with `--dangerously-skip-permissions` when checked, or
+  `--sandbox` when unchecked.
 
 Conversations continued here are saved to the same session files, so
 `claude --resume` in a terminal picks them up. Don't use a session in the terminal

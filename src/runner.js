@@ -42,6 +42,7 @@ class InputQueue {
 export class Runner {
   constructor({ sessionId, cwd, isNew, channel, settings, onClose }) {
     this.sessionId = sessionId;
+    this.profile = 'claude';
     this.cwd = cwd;
     this.channel = channel;
     this.settings = settings;
@@ -83,16 +84,23 @@ export class Runner {
     }
   }
 
-  send(text) {
+  // images: [{ mediaType, data (base64) }], sent ahead of the text like the terminal does.
+  send(text, images = []) {
     const uuid = randomUUID();
-    this.channel.emit({ kind: 'user', uuid, text });
+    const content = images.length
+      ? [
+          ...images.map((img) => ({ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data } })),
+          ...(text ? [{ type: 'text', text }] : []),
+        ]
+      : text;
+    this.channel.emit({ kind: 'user', uuid, content });
     this.setBusy(true);
     clearTimeout(this.idleTimer);
     this.queue.push({
       type: 'user',
       uuid,
       session_id: this.sessionId,
-      message: { role: 'user', content: text },
+      message: { role: 'user', content },
       parent_tool_use_id: null,
       origin: { kind: 'human' },
     });

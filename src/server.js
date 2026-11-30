@@ -3,12 +3,11 @@ import { readFile, stat } from 'node:fs/promises';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listSessions, getSessionMessages, getSessionInfo, deleteSession, renameSession } from '@anthropic-ai/claude-agent-sdk';
 import { Channel } from './channel.js';
-import { Runner } from './runner.js';
 import { runShell, killShell } from './shell.js';
 import { resolveDroppedPaths } from './droppaths.js';
-import { commandsFor } from './commands.js';
+import { claudeProvider } from './providers/claude.js';
+import { geminiProvider } from './providers/gemini.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const STATIC = {
@@ -18,56 +17,125 @@ const STATIC = {
 };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const PROVIDERS = {
+  claude: claudeProvider,
+  gemini: geminiProvider,
+};
+
 export async function startServer({ port }) {
   const token = randomBytes(24).toString('base64url');
-  const settings = { autoAllow: false };
+  // Tool calls are approved automatically unless turned off in the top bar.
+  const settings = { autoAllow: true };
   const channels = new Map();
   const runners = new Map();
-  const newSessions = new Map(); // id -> cwd, for sessions created here that have no transcript yet
+  const newSessions = new Map(); // id -> { cwd, profile }, for sessions created here that have no transcript yet
+  const sessionProfiles = new Map(); // id -> 'claude' | 'gemini'
+  const idAliases = new Map(); // pending id -> real conversation_id assigned by agy
+
+  function resolveId(id) {
+    let cur = id;
+    while (idAliases.has(cur)) cur = idAliases.get(cur);
+    return cur;
+  }
 
   function channelFor(id) {
-    if (!channels.has(id)) channels.set(id, new Channel());
-    return channels.get(id);
+    const rid = resolveId(id);
+    if (!channels.has(rid)) channels.set(rid, new Channel());
+    return channels.get(rid);
+  }
+
+  async function profileFor(id) {
+    const rid = resolveId(id);
+    if (newSessions.has(rid)) return newSessions.get(rid).profile;
+    if (runners.has(rid)) return runners.get(rid).profile;
+    if (sessionProfiles.has(rid)) return sessionProfiles.get(rid);
+    if (await geminiProvider.hasSession(rid)) {
+      sessionProfiles.set(rid, 'gemini');
+      return 'gemini';
+    }
+    if (await claudeProvider.hasSession(rid)) {
+      sessionProfiles.set(rid, 'claude');
+      return 'claude';
+    }
+    return 'claude';
+  }
+
+  async function providerFor(id) {
+    return PROVIDERS[await profileFor(id)] || claudeProvider;
   }
 
   async function cwdFor(id) {
-    if (newSessions.has(id)) return newSessions.get(id);
-    if (runners.has(id)) return runners.get(id).cwd;
-    const info = await getSessionInfo(id);
-    if (!info?.cwd) throw httpError(404, 'Session not found');
-    return info.cwd;
+    const rid = resolveId(id);
+    if (newSessions.has(rid)) return newSessions.get(rid).cwd;
+    if (runners.has(rid)) return runners.get(rid).cwd;
+    const provider = await providerFor(rid);
+    const cwd = await provider.getCwd(rid);
+    if (!cwd) throw httpError(404, 'Session not found');
+    return cwd;
+  }
+
+  function rebindSessionId(oldId, realId) {
+    if (oldId === realId) return;
+    idAliases.set(oldId, realId);
+    const runner = runners.get(oldId);
+    if (runner) {
+      runners.delete(oldId);
+      runners.set(realId, runner);
+    }
+    const ch = channels.get(oldId);
+    if (ch) {
+      channels.delete(oldId);
+      channels.set(realId, ch);
+    }
+    const prof = sessionProfiles.get(oldId) || runner?.profile || 'gemini';
+    sessionProfiles.set(realId, prof);
   }
 
   async function runnerFor(id) {
-    if (runners.has(id)) return runners.get(id);
-    const cwd = await cwdFor(id);
+    const rid = resolveId(id);
+    if (runners.has(rid)) return runners.get(rid);
+    const cwd = await cwdFor(rid);
     await assertDir(cwd);
-    const runner = new Runner({
-      sessionId: id,
+    const pending = newSessions.get(rid);
+    const profile = await profileFor(rid);
+    const provider = PROVIDERS[profile] || claudeProvider;
+    const runner = provider.createRunner({
+      sessionId: rid,
       cwd,
-      isNew: newSessions.has(id),
-      channel: channelFor(id),
+      isNew: !!pending,
+      channel: channelFor(rid),
       settings,
-      onClose: (r) => runners.get(id) === r && runners.delete(id),
+      onSessionId: (oldId, realId) => rebindSessionId(oldId, realId),
+      onClose: (r) => {
+        if (runners.get(r.sessionId) === r) runners.delete(r.sessionId);
+        if (runners.get(rid) === r) runners.delete(rid);
+      },
     });
-    newSessions.delete(id);
-    runners.set(id, runner);
+    newSessions.delete(rid);
+    sessionProfiles.set(rid, profile);
+    runners.set(rid, runner);
     return runner;
   }
 
+  function matches(given, expected) {
+    const a = Buffer.from(given || '');
+    const b = Buffer.from(expected);
+    return a.length === b.length && timingSafeEqual(a, b);
+  }
+
   function authorized(req, url) {
-    const given = Buffer.from(req.headers['x-token'] || url.searchParams.get('t') || '');
-    const expected = Buffer.from(token);
-    return given.length === expected.length && timingSafeEqual(given, expected);
+    return matches(req.headers['x-token'] || url.searchParams.get('t'), token);
   }
 
   async function handleApi(req, res, url) {
     const parts = url.pathname.split('/').filter(Boolean).slice(1); // drop "api"
-    const body = req.method === 'POST' ? await readJson(req) : {};
+    // Messages can carry pasted images, so sending allows a larger body.
+    const limit = parts[2] === 'send' ? 40_000_000 : 1_000_000;
+    const body = req.method === 'POST' ? await readJson(req, limit) : {};
 
     if (parts[0] === 'settings') {
       if (req.method === 'POST' && typeof body.autoAllow === 'boolean') settings.autoAllow = body.autoAllow;
-      return sendJson(res, settings);
+      return sendJson(res, { ...settings, gemini: geminiProvider.status() });
     }
 
     if (parts[0] === 'resolve-paths' && req.method === 'POST') {
@@ -78,44 +146,51 @@ export async function startServer({ port }) {
     if (parts[0] !== 'sessions') throw httpError(404, 'Not found');
 
     if (parts.length === 1 && req.method === 'GET') {
-      const sessions = await listSessions({ limit: 500 });
-      return sendJson(res, {
-        sessions: sessions.map((s) => ({
-          id: s.sessionId,
-          title: s.customTitle || s.summary,
-          cwd: s.cwd,
-          lastModified: s.lastModified,
-          busy: !!runners.get(s.sessionId)?.busy,
-        })),
-      });
+      const [claudeList, geminiList] = await Promise.all([
+        claudeProvider.listSessions(runners).catch(() => []),
+        geminiProvider.listSessions(runners).catch(() => []),
+      ]);
+      const sessions = [...claudeList, ...geminiList].sort((a, b) => (b.lastModified || 0) - (a.lastModified || 0));
+      for (const s of sessions) sessionProfiles.set(s.id, s.profile);
+      return sendJson(res, { sessions });
     }
 
     if (parts[1] === 'new' && req.method === 'POST') {
       const cwd = String(body.cwd || '').trim();
       await assertDir(cwd);
       const id = randomUUID();
-      newSessions.set(id, path.resolve(cwd));
-      return sendJson(res, { id, cwd: path.resolve(cwd) });
+      const profile = body.profile === 'gemini' ? 'gemini' : 'claude';
+      const resolved = path.resolve(cwd);
+      newSessions.set(id, { cwd: resolved, profile });
+      sessionProfiles.set(id, profile);
+      return sendJson(res, { id, cwd: resolved, profile });
     }
 
-    const id = parts[1];
-    if (!UUID_RE.test(id || '')) throw httpError(400, 'Bad session id');
+    const rawId = parts[1];
+    if (!UUID_RE.test(rawId || '')) throw httpError(400, 'Bad session id');
+    const id = resolveId(rawId);
     const action = parts[2];
 
     if (action === 'messages' && req.method === 'GET') {
-      const messages = newSessions.has(id) ? [] : await getSessionMessages(id);
+      const profile = await profileFor(id);
+      const provider = PROVIDERS[profile] || claudeProvider;
+      const history = newSessions.has(id) ? { messages: [], model: null } : await provider.getMessages(id);
       const cwd = await cwdFor(id).catch(() => null);
+      const runner = runners.get(id);
       return sendJson(res, {
         cwd,
-        busy: !!runners.get(id)?.busy,
-        messages: messages.map((m) => ({ type: m.type, uuid: m.uuid, message: m.message, parent_tool_use_id: m.parent_tool_use_id })),
+        profile,
+        model: runner?.model || history.model || null,
+        busy: !!runner?.busy,
+        messages: history.messages,
       });
     }
 
     if (action === 'commands' && req.method === 'GET') {
       const cwd = await cwdFor(id);
       await assertDir(cwd);
-      return sendJson(res, { commands: await commandsFor(cwd, runners.get(id)) });
+      const provider = await providerFor(id);
+      return sendJson(res, { commands: await provider.commandsFor(cwd, runners.get(id)) });
     }
 
     if (action === 'events' && req.method === 'GET') {
@@ -131,8 +206,9 @@ export async function startServer({ port }) {
 
     if (action === 'send') {
       const text = String(body.text || '').trim();
-      if (!text) throw httpError(400, 'Empty message');
-      (await runnerFor(id)).send(text);
+      const images = parseImages(body.images);
+      if (!text && !images.length) throw httpError(400, 'Empty message');
+      await (await runnerFor(id)).send(text, images);
       return sendJson(res, { ok: true });
     }
 
@@ -153,12 +229,14 @@ export async function startServer({ port }) {
         runner.close();
         await Promise.race([runner.done, new Promise((r) => setTimeout(r, 3000))]);
       }
+      const provider = await providerFor(id);
       const wasNew = newSessions.delete(id);
       try {
-        await deleteSession(id);
+        await provider.deleteSession(id);
       } catch (err) {
         if (!wasNew) throw httpError(404, err.message || 'Session not found');
       }
+      sessionProfiles.delete(id);
       channels.delete(id);
       return sendJson(res, { ok: true });
     }
@@ -167,7 +245,8 @@ export async function startServer({ port }) {
       const title = String(body.title || '').replace(/\s+/g, ' ').trim().slice(0, 200);
       if (!title) throw httpError(400, 'Empty title');
       if (newSessions.has(id)) throw httpError(400, 'Send a first message before renaming this conversation');
-      await renameSession(id, title);
+      const provider = await providerFor(id);
+      await provider.renameSession(id, title);
       return sendJson(res, { ok: true, title });
     }
 
@@ -225,6 +304,24 @@ export async function startServer({ port }) {
   return { url: `http://127.0.0.1:${port}/#t=${token}` };
 }
 
+const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const MAX_IMAGES = 20;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // the API's per-image limit
+
+// Validates pasted images: [{ mediaType, data (base64) }].
+function parseImages(value) {
+  if (value == null) return [];
+  if (!Array.isArray(value) || value.length > MAX_IMAGES) throw httpError(400, `At most ${MAX_IMAGES} images per message`);
+  return value.map((img, i) => {
+    const mediaType = String(img?.mediaType || '');
+    const data = String(img?.data || '');
+    if (!IMAGE_TYPES.has(mediaType)) throw httpError(400, `Image ${i + 1}: unsupported type ${mediaType || '(none)'}`);
+    if (!data || !/^[A-Za-z0-9+/]+=*$/.test(data)) throw httpError(400, `Image ${i + 1}: not valid base64`);
+    if ((data.length * 3) / 4 > MAX_IMAGE_BYTES) throw httpError(400, `Image ${i + 1} is larger than 5 MB`);
+    return { mediaType, data };
+  });
+}
+
 function httpError(status, message) {
   return Object.assign(new Error(message), { status });
 }
@@ -234,15 +331,20 @@ async function assertDir(dir) {
   if (!dir || !info?.isDirectory()) throw httpError(400, `Folder not found: ${dir}`);
 }
 
-async function readJson(req) {
+async function readJson(req, limit = 1_000_000) {
   if (!String(req.headers['content-type'] || '').startsWith('application/json')) {
     throw httpError(415, 'Expected application/json');
   }
-  let raw = '';
+  // Collect raw bytes and decode once, so multi-byte characters split across
+  // chunks (e.g. Chinese text) aren't corrupted.
+  const chunks = [];
+  let size = 0;
   for await (const chunk of req) {
-    raw += chunk;
-    if (raw.length > 1_000_000) throw httpError(413, 'Request too large');
+    size += chunk.length;
+    if (size > limit) throw httpError(413, 'Request too large');
+    chunks.push(chunk);
   }
+  const raw = Buffer.concat(chunks).toString('utf8');
   try {
     return raw ? JSON.parse(raw) : {};
   } catch {

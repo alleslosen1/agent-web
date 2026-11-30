@@ -61,10 +61,48 @@ aside {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 16px;
+  gap: 8px;
+  padding: 14px 12px 14px 16px;
   border-bottom: 1px solid var(--border);
 }
-.brand { font-weight: 650; }
+.sidebar-head .btn { white-space: nowrap; }
+
+/* Each profile has its own colour: Claude orange, Gemini blue. The Gemini
+   profile also uses blue as the page accent, so it's clear which model is in use. */
+:root { --claude: #c2410c; --gemini: #1a73e8; --gemini-text: #ffffff; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --claude: #f08a4b; --gemini: #8ab4f8; --gemini-text: #11141c; }
+}
+body[data-profile="gemini"] { --accent: var(--gemini); --accent-text: var(--gemini-text); }
+
+/* Plain text labels: the active profile in full colour, the other faded. */
+.profile-switch { display: flex; align-items: baseline; gap: 14px; flex-shrink: 0; }
+.profile-switch button {
+  font: inherit;
+  font-size: 15px;
+  font-weight: 650;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--tone);
+  opacity: .4;
+  cursor: pointer;
+}
+.profile-switch [data-profile="claude"] { --tone: var(--claude); }
+.profile-switch [data-profile="gemini"] { --tone: var(--gemini); }
+.profile-switch button:hover { opacity: .75; }
+.profile-switch button[aria-checked="true"] { opacity: 1; cursor: default; }
+.profile-switch button:focus-visible { outline: 2px solid var(--tone); outline-offset: 3px; border-radius: 3px; }
+
+.model-badge {
+  font: 12px var(--mono);
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+.warn { color: var(--danger); font-size: 13px; }
 .session-list { overflow-y: auto; flex: 1; padding: 6px 0 16px; }
 .group-label {
   font-size: 12px;
@@ -215,6 +253,44 @@ details.thinking div { white-space: pre-wrap; padding: 4px 0 0 14px; }
 .question input[type="text"] { margin-top: 6px; width: 100%; }
 
 .shell .shell-cmd { font-family: var(--mono); font-weight: 600; }
+
+/* Pasted images waiting to be sent */
+.attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 16px 0;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+}
+.attachments:not([hidden]) + .composer { border-top: 0; }
+.chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 12px;
+  color: var(--muted);
+}
+.chip img { width: 40px; height: 40px; object-fit: cover; border-radius: 5px; }
+.chip-remove {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+.chip-remove:hover { color: var(--danger); }
+
+/* Images in sent messages */
+.msg.user.image { padding: 6px; }
+.msg-image { display: block; max-width: 220px; max-height: 160px; border-radius: 8px; cursor: zoom-in; }
+.msg-image.large { max-width: 100%; max-height: none; cursor: zoom-out; }
 
 /* Composer */
 .composer {

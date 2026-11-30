@@ -10,7 +10,10 @@
   <div class="app">
     <aside id="sidebar">
       <div class="sidebar-head">
-        <span class="brand">claude-web</span>
+        <div id="profile-switch" class="profile-switch" role="radiogroup" aria-label="Model profile">
+          <button type="button" role="radio" data-profile="claude">Claude</button>
+          <button type="button" role="radio" data-profile="gemini">Gemini</button>
+        </div>
         <button id="new-session" class="btn small" type="button">+ New</button>
       </div>
       <div id="session-list" class="session-list"><p class="muted pad">Loading sessions…</p></div>
@@ -24,9 +27,10 @@
           <div id="session-title" class="title">Pick a session</div>
           <div id="session-cwd" class="cwd"></div>
         </div>
+        <span id="model-badge" class="model-badge" hidden></span>
         <span id="status" class="status" hidden><span class="dot"></span>Working</span>
         <label class="toggle" title="Approve every tool call without asking">
-          <input id="auto-allow" type="checkbox"> Auto-allow
+          <input id="auto-allow" type="checkbox" checked> Auto-allow
         </label>
         <button id="stop" class="btn danger small" type="button" hidden>Stop</button>
       </header>
@@ -35,6 +39,7 @@
         <div class="empty">Choose a session on the left, or start a new one.</div>
       </div>
 
+      <div id="attachments" class="attachments" hidden></div>
       <form id="composer" class="composer">
         <textarea id="input" rows="1" placeholder="Message Claude, or ! for a shell command" title="Enter to send, Shift+Enter for a new line" disabled></textarea>
         <button id="send" class="btn primary" type="submit" disabled>Send</button>

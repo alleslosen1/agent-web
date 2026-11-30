@@ -16,7 +16,11 @@ const state = {
   shells: new Map(),
   busy: false,
   commands: [], // slash commands available in the current session's folder
+  profile: readLocal('claude-web-profile') === 'gemini' ? 'gemini' : 'claude',
+  gemini: null, // { available, model, mode } from the server
 };
+document.body.dataset.profile = state.profile;
+const PROFILE_LABELS = { claude: 'Claude', gemini: 'Gemini' };
 
 // ---------- API ----------
 
@@ -44,15 +48,29 @@ async function loadSessions() {
 }
 
 function renderSessions() {
+  const visible = state.sessions.filter((s) => (s.profile || 'claude') === state.profile);
   const groups = new Map();
-  for (const s of state.sessions) {
+  for (const s of visible) {
     const key = s.cwd || '(unknown folder)';
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(s);
   }
   const list = $('session-list');
   list.innerHTML = '';
-  if (!state.sessions.length) list.innerHTML = '<p class="muted pad">No sessions found.</p>';
+  if (state.profile === 'gemini' && state.gemini && !state.gemini.available) {
+    list.append(
+      el('p', { class: 'pad warn' }, [
+        'Antigravity CLI (',
+        el('code', {}, 'agy'),
+        ') was not found in PATH. Install and sign in to ',
+        el('code', {}, 'agy'),
+        ', then restart claude-web.',
+      ]),
+    );
+  }
+  if (!visible.length) {
+    list.append(el('p', { class: 'muted pad' }, `No ${PROFILE_LABELS[state.profile]} conversations yet. Use + New to start one.`));
+  }
   for (const [cwd, sessions] of groups) {
     list.append(el('div', { class: 'group-label', title: cwd }, cwd));
     for (const s of sessions) {
@@ -69,11 +87,12 @@ function renderSessions() {
 }
 
 async function newSession() {
-  const suggestion = state.current?.cwd || state.sessions[0]?.cwd || '';
-  const cwd = prompt('Folder to start the new session in:', suggestion);
+  const visible = state.sessions.filter((s) => (s.profile || 'claude') === state.profile);
+  const suggestion = state.current?.cwd || visible[0]?.cwd || state.sessions[0]?.cwd || '';
+  const cwd = prompt(`Folder to start the new ${PROFILE_LABELS[state.profile]} conversation in:`, suggestion);
   if (!cwd) return;
   try {
-    const { id, cwd: resolved } = await api('/sessions/new', { cwd });
+    const { id, cwd: resolved } = await api('/sessions/new', { cwd, profile: state.profile });
     await openSession(id, { title: 'New session', cwd: resolved });
   } catch (err) {
     alert(err.message);
@@ -132,22 +151,54 @@ async function deleteSessionUi(session) {
     alert(`Couldn't delete: ${err.message}`);
     return;
   }
-  if (state.current?.id === session.id) {
-    state.events?.close();
-    state.current = null;
-    setHash();
-    setBusy(false);
-    $('session-title').textContent = 'Pick a session';
-    $('session-cwd').textContent = '';
-    input.disabled = $('send').disabled = true;
-    log.innerHTML = '<div class="empty">Conversation deleted.</div>';
-  }
+  if (state.current?.id === session.id) closeCurrent('Conversation deleted.');
   await loadSessions();
+}
+
+// Clears the main panel. A reply still running keeps going on the server.
+function closeCurrent(message) {
+  state.events?.close();
+  state.current = null;
+  closeCommandMenu();
+  setHash();
+  setBusy(false);
+  $('session-title').textContent = 'Pick a session';
+  $('session-cwd').textContent = '';
+  $('model-badge').hidden = true;
+  input.disabled = $('send').disabled = true;
+  log.innerHTML = `<div class="empty">${esc(message)}</div>`;
+}
+
+// ---------- Profiles (Claude / Gemini) ----------
+
+function setProfile(profile, { keepCurrent = false } = {}) {
+  state.profile = profile;
+  document.body.dataset.profile = profile;
+  writeLocal('claude-web-profile', profile);
+  input.placeholder = `Message ${PROFILE_LABELS[profile]}, or ! for a shell command`;
+  for (const b of document.querySelectorAll('#profile-switch button')) {
+    b.setAttribute('aria-checked', String(b.dataset.profile === profile));
+  }
+  if (!keepCurrent && state.current && state.current.profile !== profile) {
+    closeCurrent('Choose a conversation on the left, or start a new one.');
+  }
+  renderSessions();
+}
+
+function showModelBadge() {
+  const badge = $('model-badge');
+  const gemini = state.current?.profile === 'gemini';
+  badge.hidden = !gemini;
+  if (gemini) badge.textContent = state.current?.model || state.gemini?.model || 'Gemini';
 }
 
 // ---------- Opening a session ----------
 
+let openCount = 0;
+
 async function openSession(id, preset) {
+  // A newer open (e.g. a double-click) supersedes this one once it finishes loading.
+  const openId = ++openCount;
   state.events?.close();
   Object.assign(state, { rendered: new Set(), tools: new Map(), live: new Map(), shells: new Map(), commands: [] });
   closeCommandMenu();
@@ -164,15 +215,20 @@ async function openSession(id, preset) {
   try {
     data = await api(`/sessions/${id}/messages`);
   } catch (err) {
+    if (openId !== openCount) return;
     log.innerHTML = '';
     addNote(err.message, 'error');
     return;
   }
-  if (state.current?.id !== id) return;
+  if (openId !== openCount) return;
   log.innerHTML = '';
   if (data.cwd) $('session-cwd').textContent = state.current.cwd = data.cwd;
+  state.current.profile = data.profile || 'claude';
+  state.current.model = data.model || null;
+  if (state.current.profile !== state.profile) setProfile(state.current.profile, { keepCurrent: true });
+  showModelBadge();
   for (const m of data.messages) renderMessage(m);
-  if (!data.messages.length) addNote('No messages yet. Say something to start.');
+  if (!data.messages.length) log.append(el('div', { class: 'msg note start-hint' }, 'No messages yet. Say something to start.'));
   setBusy(data.busy);
   input.disabled = $('send').disabled = false;
   input.focus();
@@ -193,11 +249,28 @@ function handleEvent(ev) {
       handleSdk(ev.msg);
       break;
     case 'user':
-      renderMessage({ type: 'user', uuid: ev.uuid, message: { role: 'user', content: ev.text } });
+      renderMessage({ type: 'user', uuid: ev.uuid, message: { role: 'user', content: ev.content ?? ev.text } });
       break;
     case 'status':
       setBusy(ev.busy);
       if (!ev.busy) loadSessions();
+      break;
+    case 'session_id':
+      if (state.current && ev.id) {
+        state.current.id = ev.id;
+        setHash();
+      }
+      if (state.current && ev.model) {
+        state.current.model = ev.model;
+        showModelBadge();
+      }
+      loadSessions();
+      break;
+    case 'model':
+      if (state.current && ev.model) {
+        state.current.model = ev.model;
+        showModelBadge();
+      }
       break;
     case 'permission':
       renderPermission(ev);
@@ -304,6 +377,7 @@ function clearLive() {
 
 function renderMessage(m) {
   if (m.parent_tool_use_id) return;
+  log.querySelector('.start-hint')?.remove();
   if (m.uuid) {
     if (state.rendered.has(m.uuid)) return;
     state.rendered.add(m.uuid);
@@ -316,7 +390,7 @@ function renderMessage(m) {
     for (const block of content || []) {
       if (block.type === 'text') renderUserText(block.text);
       else if (block.type === 'tool_result') renderToolResult(block);
-      else if (block.type === 'image') log.append(el('div', { class: 'msg user' }, '[image]'));
+      else if (block.type === 'image') renderUserImage(block);
     }
   }
 }
@@ -397,12 +471,30 @@ function toolCard(name, arg, body) {
 }
 
 function toolArg(name, input = {}) {
-  const v = input.command ?? input.file_path ?? input.pattern ?? input.url ?? input.query ?? input.description ?? input.prompt ?? input.skill ?? '';
+  const v =
+    input.command ??
+    input.CommandLine ??
+    input.file_path ??
+    input.Path ??
+    input.TargetFile ??
+    input.DirectoryPath ??
+    input.pattern ??
+    input.url ??
+    input.Url ??
+    input.query ??
+    input.Query ??
+    input.toolSummary ??
+    input.description ??
+    input.prompt ??
+    input.skill ??
+    '';
   return String(v).split('\n')[0].slice(0, 200);
 }
 
 function toolInputText(name, input = {}) {
-  if ((name === 'Bash' || name === 'PowerShell') && input.command) return input.command;
+  if ((name === 'Bash' || name === 'PowerShell' || name === 'run_command') && (input.command || input.CommandLine)) {
+    return input.command || input.CommandLine;
+  }
   return JSON.stringify(input, null, 2);
 }
 
@@ -418,7 +510,8 @@ function renderPermission(ev) {
   if (document.querySelector(`[data-permission="${ev.id}"]`)) return;
   const card = el('div', { class: 'msg permission', 'data-permission': ev.id });
   const isQuestion = ev.toolName === 'AskUserQuestion';
-  card.append(el('div', { class: 'p-title' }, ev.title || (isQuestion ? 'Claude has a question' : `Claude wants to use ${ev.toolName}`)));
+  const model = PROFILE_LABELS[state.current?.profile || state.profile];
+  card.append(el('div', { class: 'p-title' }, ev.title || (isQuestion ? `${model} has a question` : `${model} wants to use ${ev.toolName}`)));
   if (ev.description) card.append(el('div', { class: 'p-desc' }, ev.description));
 
   const respond = async (decision, answers) => {
@@ -516,7 +609,95 @@ function shellExit(ev) {
   s.status.classList.toggle('err', ev.code !== 0);
 }
 
+function renderUserImage(block) {
+  const s = block.source || {};
+  const src = s.type === 'base64' ? `data:${s.media_type};base64,${s.data}` : s.type === 'url' ? s.url : null;
+  if (!src) return log.append(el('div', { class: 'msg user' }, '[image]'));
+  const img = el('img', { class: 'msg-image', src, alt: 'Pasted image', title: 'Click to enlarge' });
+  img.onclick = () => img.classList.toggle('large');
+  log.append(el('div', { class: 'msg user image' }, img));
+}
+
 // ---------- Composer ----------
+
+// Pasted images are shown as "[Image #1]" in the box and as thumbnails above
+// it, and sent along with the message. They're scaled to the size Claude uses.
+const IMAGE_MAX_EDGE = 1568;
+const IMAGE_MAX_BYTES = 3.5 * 1024 * 1024;
+const images = { items: [], count: 0 }; // { label, mediaType, data }
+
+async function encodeImage(blob) {
+  const bitmap = await createImageBitmap(blob);
+  const scale = Math.min(1, IMAGE_MAX_EDGE / Math.max(bitmap.width, bitmap.height));
+  const supported = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(blob.type);
+  let out = blob;
+  if (scale < 1 || !supported || blob.size > IMAGE_MAX_BYTES) {
+    const canvas = Object.assign(document.createElement('canvas'), {
+      width: Math.round(bitmap.width * scale),
+      height: Math.round(bitmap.height * scale),
+    });
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const toBlob = (type, quality) => new Promise((resolve) => canvas.toBlob(resolve, type, quality));
+    // PNG keeps screenshot text sharp; fall back to JPEG for large photos.
+    out = await toBlob('image/png');
+    if (out.size > IMAGE_MAX_BYTES) out = await toBlob('image/jpeg', 0.9);
+  }
+  bitmap.close();
+  const dataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(out);
+  });
+  return { mediaType: out.type, data: dataUrl.slice(dataUrl.indexOf(',') + 1) };
+}
+
+async function pasteImages(files) {
+  for (const file of files) {
+    const label = `[Image #${++images.count}]`;
+    insertAtCursor(label);
+    try {
+      images.items.push({ label, ...(await encodeImage(file)) });
+    } catch (err) {
+      input.value = input.value.replace(`${label} `, '').replace(label, '');
+      addNote(`Couldn't read the pasted image: ${err.message}`, 'error');
+    }
+    renderAttachments();
+  }
+}
+
+// Drops images whose placeholder was deleted from the message box.
+function pruneImages() {
+  const before = images.items.length;
+  images.items = images.items.filter((img) => input.value.includes(img.label));
+  if (images.items.length !== before) renderAttachments();
+}
+
+function removeImage(label) {
+  input.value = input.value.replace(`${label} `, '').replace(label, '');
+  autosize();
+  pruneImages();
+  input.focus();
+}
+
+function renderAttachments() {
+  const strip = $('attachments');
+  strip.innerHTML = '';
+  strip.hidden = !images.items.length;
+  for (const img of images.items) {
+    const remove = el('button', { class: 'chip-remove', type: 'button', title: 'Remove image', 'aria-label': `Remove ${img.label}` }, '×');
+    remove.onclick = () => removeImage(img.label);
+    strip.append(
+      el('div', { class: 'chip' }, [el('img', { src: `data:${img.mediaType};base64,${img.data}`, alt: img.label }), el('span', {}, img.label.slice(1, -1)), remove]),
+    );
+  }
+}
+
+function clearImages() {
+  images.items = [];
+  images.count = 0;
+  renderAttachments();
+}
 
 // Long pastes are shown as "[Pasted text #1 +42 lines]" in the box, like the
 // terminal, and swapped back for the full text when the message is sent.
@@ -526,7 +707,19 @@ const pastes = { items: new Map(), count: 0 };
 
 function onPaste(e) {
   const text = e.clipboardData?.getData('text/plain');
-  if (!text) return;
+  if (!text) {
+    // No text on the clipboard: paste any images instead. (When both are there,
+    // as when copying Excel cells, the text is what's wanted.)
+    const files = [...(e.clipboardData?.items || [])]
+      .filter((i) => i.kind === 'file' && i.type.startsWith('image/'))
+      .map((i) => i.getAsFile())
+      .filter(Boolean);
+    if (files.length) {
+      e.preventDefault();
+      pasteImages(files);
+    }
+    return;
+  }
   const lines = text.split(/\r\n|\r|\n/).length;
   if (lines <= PASTE_MAX_LINES && text.length <= PASTE_MAX_CHARS) return;
   e.preventDefault();
@@ -541,11 +734,12 @@ function onPaste(e) {
 function deletePastePlaceholder(e) {
   if (e.key !== 'Backspace' || input.selectionStart !== input.selectionEnd) return;
   const before = input.value.slice(0, input.selectionStart);
-  for (const label of pastes.items.keys()) {
+  for (const label of [...pastes.items.keys(), ...images.items.map((img) => img.label)]) {
     if (!before.endsWith(label)) continue;
     e.preventDefault();
     input.setRangeText('', input.selectionStart - label.length, input.selectionStart, 'end');
     autosize();
+    pruneImages();
     return;
   }
 }
@@ -559,16 +753,23 @@ async function submit() {
   const raw = input.value.trim();
   if (!raw || !state.current) return;
   const text = expandPastes(raw);
+  const attached = images.items.filter((img) => raw.includes(img.label));
+  if (text.startsWith('!') && attached.length) {
+    addNote("Images can't be sent with ! shell commands. Remove them or drop the !.", 'error');
+    return;
+  }
   input.value = '';
   autosize();
   try {
     if (text.startsWith('!')) {
       await api(`/sessions/${state.current.id}/shell`, { command: text.slice(1).trim() });
     } else {
-      await api(`/sessions/${state.current.id}/send`, { text });
+      const payload = attached.map(({ mediaType, data }) => ({ mediaType, data }));
+      await api(`/sessions/${state.current.id}/send`, { text, ...(payload.length ? { images: payload } : {}) });
     }
     pastes.items.clear();
     pastes.count = 0;
+    clearImages();
   } catch (err) {
     addNote(err.message, 'error');
     input.value = raw;
@@ -851,6 +1052,22 @@ function setHash() {
   history.replaceState(null, '', `#${p}`);
 }
 
+// localStorage survives browser restarts (used for the chosen profile);
+// sessionStorage below is for the access token.
+function readLocal(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeLocal(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {}
+}
+
 function readStored(key) {
   try {
     return sessionStorage.getItem(key);
@@ -882,6 +1099,7 @@ input.addEventListener('keydown', (e) => {
 input.addEventListener('input', () => {
   autosize();
   updateCommandMenu();
+  pruneImages();
 });
 input.addEventListener('click', updateCommandMenu);
 input.addEventListener('blur', closeCommandMenu);
@@ -897,6 +1115,9 @@ main.addEventListener('dragenter', (e) => {
 main.addEventListener('dragleave', (e) => hasFiles(e) && --dragDepth <= 0 && endDrag());
 main.addEventListener('drop', onDrop);
 $('new-session').onclick = newSession;
+for (const b of document.querySelectorAll('#profile-switch button')) {
+  b.onclick = () => b.dataset.profile !== state.profile && setProfile(b.dataset.profile);
+}
 $('stop').onclick = () => state.current && api(`/sessions/${state.current.id}/interrupt`, {}).catch((err) => addNote(err.message, 'error'));
 $('menu').onclick = () => document.body.classList.toggle('nav-open');
 $('scrim').onclick = () => document.body.classList.remove('nav-open');
@@ -916,7 +1137,14 @@ $('auto-allow').onchange = async (e) => {
 if (!token) {
   log.innerHTML = '<div class="empty">Missing access token. Open the link that <code>claude-web</code> printed in the terminal.</div>';
 } else {
-  api('/settings').then((s) => ($('auto-allow').checked = s.autoAllow)).catch(() => {});
+  setProfile(state.profile);
+  try {
+    const s = await api('/settings');
+    $('auto-allow').checked = s.autoAllow;
+    state.gemini = s.gemini;
+  } catch {
+    // Settings are optional; the page still works with defaults.
+  }
   await loadSessions();
   const wanted = hash.get('s');
   if (wanted) openSession(wanted);
