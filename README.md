@@ -59,6 +59,9 @@ signed-in **Claude Code** CLI (`src/providers/claude.js`) and your signed-in
   top bar (or right-click any conversation in the sidebar) to prepare a compact
   handoff brief (active request, project memory notes, recent files/tool state,
   and `git status`) in a new session on the other tab — ready to review or send.
+- **Usage tracker:** The footer at the bottom of the left sidebar tracks 5-hour
+  and weekly usage (Claude plan quota % + reset countdown on the Claude tab;
+  local 5-hour and 7-day token/call totals on the Gemini tab).
 
 Conversations continued here are saved to the same session files, so
 `claude --resume` / `agy --resume` in a terminal picks them up. Don't use a session

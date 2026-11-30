@@ -9,6 +9,7 @@ import { resolveDroppedPaths } from './droppaths.js';
 import { claudeProvider } from './providers/claude.js';
 import { geminiProvider } from './providers/gemini.js';
 import { buildHandoffBrief } from './handoff.js';
+import { getUsage } from './usage.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const STATIC = {
@@ -137,6 +138,12 @@ export async function startServer({ port }) {
     if (parts[0] === 'settings') {
       if (req.method === 'POST' && typeof body.autoAllow === 'boolean') settings.autoAllow = body.autoAllow;
       return sendJson(res, { ...settings, gemini: geminiProvider.status() });
+    }
+
+    if (parts[0] === 'usage' && req.method === 'GET') {
+      const profile = url.searchParams.get('profile') === 'gemini' ? 'gemini' : 'claude';
+      const refresh = url.searchParams.get('refresh') === '1';
+      return sendJson(res, await getUsage(profile, { refresh, runners }));
     }
 
     if (parts[0] === 'resolve-paths' && req.method === 'POST') {

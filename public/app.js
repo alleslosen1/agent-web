@@ -18,6 +18,7 @@ const state = {
   commands: [], // slash commands available in the current session's folder
   profile: (readLocal('agent-web-profile') || readLocal('claude-web-profile')) === 'gemini' ? 'gemini' : 'claude',
   gemini: null, // { available, model, mode } from the server
+  usage: { claude: null, gemini: null },
 };
 document.body.dataset.profile = state.profile;
 const PROFILE_LABELS = { claude: 'Claude', gemini: 'Gemini' };
@@ -186,6 +187,8 @@ function setProfile(profile, { keepCurrent = false } = {}) {
     closeCurrent('Choose a conversation on the left, or start a new one.');
   }
   renderSessions();
+  renderUsage();
+  loadUsage();
 }
 
 function showModelBadge() {
@@ -296,7 +299,10 @@ function handleEvent(ev) {
       break;
     case 'status':
       setBusy(ev.busy);
-      if (!ev.busy) loadSessions();
+      if (!ev.busy) {
+        loadSessions();
+        loadUsage(true);
+      }
       break;
     case 'session_id':
       if (state.current && ev.id) {
@@ -1002,6 +1008,103 @@ function insertAtCursor(text) {
   autosize();
 }
 
+// ---------- Usage tracker (5-hour & weekly) ----------
+
+function formatTokens(n) {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(n >= 100_000 ? 0 : 1)}K`;
+  return String(n);
+}
+
+function formatReset(iso) {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const diff = ts - Date.now();
+  if (diff <= 0) return 'resets soon';
+  const d = new Date(ts);
+  if (diff < 24 * 60 * 60 * 1000) {
+    const mins = Math.ceil(diff / 60000);
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    const rel = h ? (m ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
+    const clock = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    return `resets in ${rel} (${clock})`;
+  }
+  const day = d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+  const clock = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return `resets ${day}, ${clock}`;
+}
+
+function renderQuotaRow(label, win) {
+  const pct = win?.percent ?? 0;
+  const tone = pct >= 95 ? 'crit' : pct >= 75 ? 'warn' : '';
+  const row = el('div', { class: 'usage-row' });
+  row.append(
+    el('div', { class: 'usage-row-top' }, [
+      el('span', { class: 'usage-label' }, label),
+      el('span', { class: `usage-val ${tone}` }, win ? `${pct}%` : '—'),
+    ]),
+    el('div', { class: 'usage-bar' }, [
+      el('div', { class: `usage-fill ${tone}`, style: `width:${win ? pct : 0}%` }),
+    ]),
+  );
+  const reset = formatReset(win?.resetsAt);
+  if (reset) row.append(el('div', { class: 'usage-sub' }, reset));
+  return row;
+}
+
+function renderTokenRow(label, bucket) {
+  const b = bucket || { tokens: 0, input: 0, output: 0, cached: 0, calls: 0 };
+  const calls = `${b.calls} ${b.calls === 1 ? 'call' : 'calls'}`;
+  const tip = `Input: ${b.input.toLocaleString()} · Output: ${b.output.toLocaleString()} · Cached: ${b.cached.toLocaleString()}`;
+  return el('div', { class: 'usage-row', title: tip }, [
+    el('div', { class: 'usage-row-top' }, [
+      el('span', { class: 'usage-label' }, label),
+      el('span', { class: 'usage-val' }, `${formatTokens(b.tokens)} tok · ${calls}`),
+    ]),
+  ]);
+}
+
+function renderUsage() {
+  const data = state.usage[state.profile];
+  const titleEl = $('usage-title');
+  const bodyEl = $('usage-body');
+  if (!data) {
+    titleEl.textContent = `${PROFILE_LABELS[state.profile]} usage`;
+    bodyEl.innerHTML = '<span class="muted">Loading…</span>';
+    return;
+  }
+  titleEl.textContent = data.label || `${PROFILE_LABELS[state.profile]} usage`;
+  bodyEl.innerHTML = '';
+  if (data.kind === 'quota') {
+    bodyEl.append(renderQuotaRow('5-hour', data.fiveHour), renderQuotaRow('Weekly', data.weekly));
+  } else {
+    bodyEl.append(renderTokenRow('5-hour', data.fiveHour), renderTokenRow('Weekly', data.weekly));
+    if (data.profile === 'gemini') {
+      bodyEl.append(el('div', { class: 'usage-sub' }, 'Local agy totals (/usage in CLI for quota %)'));
+    }
+  }
+}
+
+async function loadUsage(refresh = false) {
+  if (!token) return;
+  const profile = state.profile;
+  const btn = $('usage-refresh');
+  if (refresh) btn.classList.add('spinning');
+  try {
+    const data = await api(`/usage?profile=${profile}${refresh ? '&refresh=1' : ''}`);
+    state.usage[profile] = data;
+    if (state.profile === profile) renderUsage();
+  } catch (err) {
+    if (state.profile === profile && !state.usage[profile]) {
+      $('usage-body').innerHTML = `<span class="muted">${esc(err.message)}</span>`;
+    }
+  } finally {
+    btn.classList.remove('spinning');
+  }
+}
+
 // ---------- Helpers ----------
 
 function addNote(text, cls = 'note') {
@@ -1163,6 +1266,7 @@ main.addEventListener('dragleave', (e) => hasFiles(e) && --dragDepth <= 0 && end
 main.addEventListener('drop', onDrop);
 $('new-session').onclick = newSession;
 $('handoff').onclick = () => state.current && handoffSession(state.current);
+$('usage-refresh').onclick = () => loadUsage(true);
 for (const b of document.querySelectorAll('#profile-switch button')) {
   b.onclick = () => b.dataset.profile !== state.profile && setProfile(b.dataset.profile);
 }
@@ -1194,6 +1298,7 @@ if (!token) {
     // Settings are optional; the page still works with defaults.
   }
   await loadSessions();
+  setInterval(() => document.visibilityState === 'visible' && loadUsage(), 3 * 60 * 1000);
   const wanted = hash.get('s');
   if (wanted) openSession(wanted);
 }
