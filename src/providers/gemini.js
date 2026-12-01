@@ -1,6 +1,6 @@
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFile, writeFile, mkdir, readdir, stat } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, readdir, stat, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,6 +12,7 @@ const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
 const AGY_DIR = path.join(os.homedir(), '.gemini', 'antigravity-cli');
 const DB_PATH = path.join(AGY_DIR, 'conversation_summaries.db');
+const CONVERSATIONS_DIR = path.join(AGY_DIR, 'conversations');
 const BRAIN_DIR = path.join(AGY_DIR, 'brain');
 const WEB_DIR = path.join(os.homedir(), '.agent-web');
 const TITLES_FILE = path.join(WEB_DIR, 'agy-titles.json');
@@ -602,6 +603,9 @@ export const geminiProvider = {
 
     const sessions = [];
     for (const r of rows) {
+      // `agy conversations clean` deletes conversations/<id>.db but can leave stale
+      // rows in conversation_summaries.db; skip rows whose .db file is already gone.
+      if (!existsSync(path.join(CONVERSATIONS_DIR, `${r.conversation_id}.db`))) continue;
       let lastModified = parseTimestamp(r.last_modified_time);
       if (!lastModified) {
         const st = await stat(path.join(BRAIN_DIR, r.conversation_id)).catch(() => null);
@@ -620,15 +624,13 @@ export const geminiProvider = {
   },
 
   async hasSession(id) {
-    const rows = await queryDb('SELECT 1 FROM conversation_summaries WHERE conversation_id = ? LIMIT 1', [id]);
-    if (rows?.length) return true;
-    return existsSync(path.join(BRAIN_DIR, id));
+    return existsSync(path.join(CONVERSATIONS_DIR, `${id}.db`));
   },
 
   async getCwd(id) {
     const rows = await queryDb('SELECT workspace_uris FROM conversation_summaries WHERE conversation_id = ? LIMIT 1', [id]);
     const cwd = rows?.[0] ? parseWorkspaceUri(rows[0].workspace_uris) : '';
-    return cwd || (existsSync(path.join(BRAIN_DIR, id)) ? os.homedir() : null);
+    return cwd || (existsSync(path.join(CONVERSATIONS_DIR, `${id}.db`)) ? os.homedir() : null);
   },
 
   async getMessages(id) {
@@ -639,7 +641,16 @@ export const geminiProvider = {
   },
 
   async deleteSession(id) {
-    await execFileAsync(AGY_BIN, ['conversations', 'clean', '--yes', id], { windowsHide: true, timeout: 15000 });
+    const dbFile = path.join(CONVERSATIONS_DIR, `${id}.db`);
+    if (existsSync(dbFile)) {
+      try {
+        await execFileAsync(AGY_BIN, ['conversations', 'clean', '--yes', id], { windowsHide: true, timeout: 15000 });
+      } catch (err) {
+        // Ignore if agy already removed it; otherwise surface the real error.
+        if (existsSync(dbFile)) throw err;
+      }
+    }
+    await rm(path.join(BRAIN_DIR, id), { recursive: true, force: true }).catch(() => {});
     const titles = await loadTitles();
     if (id in titles) {
       delete titles[id];
