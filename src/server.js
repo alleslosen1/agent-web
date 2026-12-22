@@ -27,12 +27,25 @@ const PROVIDERS = {
 export async function startServer({ port }) {
   const token = randomBytes(24).toString('base64url');
   // Tool calls are approved automatically unless turned off in the top bar.
-  const settings = { autoAllow: true };
+  const settings = {
+    autoAllow: true,
+    models: {
+      claude: '',
+      gemini: geminiProvider.status().defaultModel || '',
+    },
+  };
   const channels = new Map();
   const runners = new Map();
   const newSessions = new Map(); // id -> { cwd, profile }, for sessions created here that have no transcript yet
   const sessionProfiles = new Map(); // id -> 'claude' | 'gemini'
+  const sessionModels = new Map(); // id -> explicit model override ('' = CLI default)
+  const sessionHistoryModels = new Map(); // id -> last model seen in saved transcript
   const idAliases = new Map(); // pending id -> real conversation_id assigned by agy
+
+  function normalizeModel(value) {
+    const s = String(value ?? '').trim();
+    return s === 'default' ? '' : s;
+  }
 
   function resolveId(id) {
     let cur = id;
@@ -91,6 +104,25 @@ export async function startServer({ port }) {
     }
     const prof = sessionProfiles.get(oldId) || runner?.profile || 'gemini';
     sessionProfiles.set(realId, prof);
+    if (sessionModels.has(oldId)) {
+      sessionModels.set(realId, sessionModels.get(oldId));
+      sessionModels.delete(oldId);
+    }
+    if (sessionHistoryModels.has(oldId)) {
+      sessionHistoryModels.set(realId, sessionHistoryModels.get(oldId));
+      sessionHistoryModels.delete(oldId);
+    }
+  }
+
+  function modelForLaunch(rid, profile, isNew, provider) {
+    if (sessionModels.has(rid)) return sessionModels.get(rid);
+    if (isNew) return settings.models[profile] || '';
+    const hist = sessionHistoryModels.get(rid);
+    if (hist && typeof provider.resolveCachedModel === 'function') {
+      const valid = provider.resolveCachedModel(hist);
+      if (valid !== null) return valid;
+    }
+    return settings.models[profile] || '';
   }
 
   async function runnerFor(id) {
@@ -101,10 +133,12 @@ export async function startServer({ port }) {
     const pending = newSessions.get(rid);
     const profile = await profileFor(rid);
     const provider = PROVIDERS[profile] || claudeProvider;
+    const model = modelForLaunch(rid, profile, !!pending, provider);
     const runner = provider.createRunner({
       sessionId: rid,
       cwd,
       isNew: !!pending,
+      model,
       channel: channelFor(rid),
       settings,
       onSessionId: (oldId, realId) => rebindSessionId(oldId, realId),
@@ -136,8 +170,23 @@ export async function startServer({ port }) {
     const body = req.method === 'POST' ? await readJson(req, limit) : {};
 
     if (parts[0] === 'settings') {
-      if (req.method === 'POST' && typeof body.autoAllow === 'boolean') settings.autoAllow = body.autoAllow;
+      if (req.method === 'POST') {
+        if (typeof body.autoAllow === 'boolean') settings.autoAllow = body.autoAllow;
+        if (body.models && typeof body.models === 'object') {
+          for (const p of ['claude', 'gemini']) {
+            if (typeof body.models[p] === 'string') settings.models[p] = normalizeModel(body.models[p]);
+          }
+        }
+      }
       return sendJson(res, { ...settings, gemini: geminiProvider.status() });
+    }
+
+    if (parts[0] === 'models' && req.method === 'GET') {
+      const profile = url.searchParams.get('profile') === 'gemini' ? 'gemini' : 'claude';
+      const refresh = url.searchParams.get('refresh') === '1';
+      const provider = PROVIDERS[profile] || claudeProvider;
+      const models = await provider.listModels(runners, { refresh });
+      return sendJson(res, { profile, models, selected: settings.models[profile] || '' });
     }
 
     if (parts[0] === 'usage' && req.method === 'GET') {
@@ -182,13 +231,22 @@ export async function startServer({ port }) {
     if (action === 'messages' && req.method === 'GET') {
       const profile = await profileFor(id);
       const provider = PROVIDERS[profile] || claudeProvider;
-      const history = newSessions.has(id) ? { messages: [], model: null } : await provider.getMessages(id);
+      const isNew = newSessions.has(id);
+      const history = isNew ? { messages: [], model: null } : await provider.getMessages(id);
+      if (history.model) sessionHistoryModels.set(id, history.model);
       const cwd = await cwdFor(id).catch(() => null);
       const runner = runners.get(id);
+      const model = sessionModels.has(id)
+        ? sessionModels.get(id)
+        : runner?.model != null
+          ? runner.model
+          : isNew
+            ? settings.models[profile] || ''
+            : history.model || settings.models[profile] || '';
       return sendJson(res, {
         cwd,
         profile,
-        model: runner?.model || history.model || null,
+        model,
         busy: !!runner?.busy,
         messages: history.messages,
       });
@@ -229,6 +287,20 @@ export async function startServer({ port }) {
       return sendJson(res, { ok: true });
     }
 
+    if (action === 'model') {
+      const profile = await profileFor(id);
+      const model = normalizeModel(body.model);
+      sessionModels.set(id, model);
+      settings.models[profile] = model;
+      const runner = runners.get(id);
+      if (runner && typeof runner.setModel === 'function') {
+        await runner.setModel(model);
+      } else {
+        channelFor(id).emit({ kind: 'model', model });
+      }
+      return sendJson(res, { ok: true, model, profile });
+    }
+
     if (action === 'delete') {
       // Stop anything still running for this session first, so it can't write the file again.
       killShell(channelFor(id));
@@ -245,6 +317,8 @@ export async function startServer({ port }) {
         if (!wasNew) throw httpError(404, err.message || 'Session not found');
       }
       sessionProfiles.delete(id);
+      sessionModels.delete(id);
+      sessionHistoryModels.delete(id);
       channels.delete(id);
       return sendJson(res, { ok: true });
     }
@@ -295,6 +369,7 @@ export async function startServer({ port }) {
       if (typeof provider.forkSession === 'function') {
         const { sessionId: newId } = await provider.forkSession(id, forkTitle);
         sessionProfiles.set(newId, profile);
+        if (sessionModels.has(id)) sessionModels.set(newId, sessionModels.get(id));
         return sendJson(res, { mode: 'native', id: newId, cwd: path.resolve(cwd), profile, title: forkTitle || '' });
       }
 

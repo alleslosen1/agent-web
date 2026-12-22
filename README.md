@@ -17,6 +17,9 @@ The printed link carries an access token. The server only listens on `127.0.0.1`
 ## Using it
 
 - Pick a session on the left, or **+ New** to start one in a folder.
+- Use the **model selector** next to **Auto-allow** in the top bar to switch
+  models for either Claude or Gemini (applies to the open conversation and new
+  sessions).
 - Type a message and press Enter. Claude runs on this machine with your normal
   Claude Code settings, permissions and CLAUDE.md files.
 - When Claude needs approval, the page shows **Allow / Always allow / Deny**.

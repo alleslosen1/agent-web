@@ -18,6 +18,9 @@ const state = {
   commands: [], // slash commands available in the current session's folder
   profile: (readLocal('agent-web-profile') || readLocal('claude-web-profile')) === 'gemini' ? 'gemini' : 'claude',
   gemini: null, // { available, model, mode } from the server
+  models: { claude: null, gemini: null }, // profile -> [{ value, resolvedModel, displayName, description }]
+  modelsLoading: { claude: false, gemini: false },
+  selectedModels: { claude: '', gemini: '' }, // profile default model from /api/settings
   usage: { claude: null, gemini: null },
 };
 document.body.dataset.profile = state.profile;
@@ -168,9 +171,9 @@ function closeCurrent(message) {
   setBusy(false);
   $('session-title').textContent = 'Pick a session';
   $('session-cwd').textContent = '';
-  $('model-badge').hidden = true;
   $('fork').hidden = true;
   $('handoff').hidden = true;
+  renderModelSelect();
   input.disabled = $('send').disabled = true;
   log.innerHTML = `<div class="empty">${esc(message)}</div>`;
 }
@@ -189,15 +192,83 @@ function setProfile(profile, { keepCurrent = false } = {}) {
     closeCurrent('Choose a conversation on the left, or start a new one.');
   }
   renderSessions();
+  renderModelSelect();
+  loadModels(profile);
   renderUsage();
   loadUsage();
 }
 
-function showModelBadge() {
-  const badge = $('model-badge');
-  const gemini = state.current?.profile === 'gemini';
-  badge.hidden = !gemini;
-  if (gemini) badge.textContent = state.current?.model || state.gemini?.model || 'Gemini';
+function resolveModelOption(models, rawModel, preferredValue = null) {
+  if (!models?.length) return rawModel || '';
+  if (!rawModel || rawModel === 'default') return models[0].value;
+  const exact = models.find((m) => m.value === rawModel);
+  if (exact) return exact.value;
+  if (preferredValue !== null) {
+    const pref = models.find((m) => m.value === preferredValue);
+    if (pref && pref.resolvedModel === rawModel) return pref.value;
+  }
+  const byResolved = models.find((m) => m.resolvedModel === rawModel);
+  if (byResolved) return byResolved.value;
+  const lower = String(rawModel).toLowerCase();
+  const byName = models.find((m) => m.displayName.toLowerCase() === lower);
+  if (byName) return byName.value;
+  return null;
+}
+
+function renderModelSelect() {
+  const sel = $('model-select');
+  const profile = state.current?.profile || state.profile;
+  const models = state.models[profile];
+  const rawModel = state.current
+    ? (state.current.model ?? state.selectedModels[profile] ?? '')
+    : (state.selectedModels[profile] ?? '');
+  const prevValue = sel.dataset.profile === profile ? sel.value : null;
+
+  sel.dataset.profile = profile;
+  sel.innerHTML = '';
+
+  if (!models) {
+    const label = rawModel || (state.modelsLoading[profile] ? 'Loading models…' : 'Default');
+    sel.append(el('option', { value: rawModel || '' }, label));
+    sel.disabled = true;
+    sel.title = 'Loading available models…';
+    return;
+  }
+
+  for (const m of models) {
+    const opt = el('option', { value: m.value }, m.displayName);
+    if (m.description) opt.title = m.description;
+    sel.append(opt);
+  }
+
+  const resolved =
+    resolveModelOption(models, rawModel, prevValue) ??
+    resolveModelOption(models, state.selectedModels[profile]) ??
+    models[0]?.value ??
+    '';
+  sel.value = resolved;
+  sel.disabled = models.length <= 1;
+  const chosen = models.find((m) => m.value === resolved);
+  sel.title = chosen?.description ? `${chosen.displayName} — ${chosen.description}` : chosen?.displayName || 'Select model';
+}
+
+async function loadModels(profile, refresh = false) {
+  if (!token) return;
+  if (!refresh && (state.models[profile] || state.modelsLoading[profile])) return;
+  state.modelsLoading[profile] = true;
+  if ((state.current?.profile || state.profile) === profile) renderModelSelect();
+  try {
+    const data = await api(`/models?profile=${profile}${refresh ? '&refresh=1' : ''}`);
+    state.models[profile] = Array.isArray(data.models) ? data.models : [];
+    if (typeof data.selected === 'string' && !state.selectedModels[profile]) {
+      state.selectedModels[profile] = data.selected;
+    }
+  } catch {
+    state.models[profile] = [{ value: '', resolvedModel: '', displayName: 'Default', description: '' }];
+  } finally {
+    state.modelsLoading[profile] = false;
+    if ((state.current?.profile || state.profile) === profile) renderModelSelect();
+  }
 }
 
 function updateHandoffButton() {
@@ -304,10 +375,11 @@ async function openSession(id, preset) {
   log.innerHTML = '';
   if (data.cwd) $('session-cwd').textContent = state.current.cwd = data.cwd;
   state.current.profile = data.profile || 'claude';
-  state.current.model = data.model || null;
+  state.current.model = data.model ?? '';
   state.current.hasMessages = data.messages.length > 0;
   if (state.current.profile !== state.profile) setProfile(state.current.profile, { keepCurrent: true });
-  showModelBadge();
+  renderModelSelect();
+  loadModels(state.current.profile);
   updateHandoffButton();
   for (const m of data.messages) renderMessage(m);
   if (!data.messages.length) log.append(el('div', { class: 'msg note start-hint' }, 'No messages yet. Say something to start.'));
@@ -345,16 +417,16 @@ function handleEvent(ev) {
         state.current.id = ev.id;
         setHash();
       }
-      if (state.current && ev.model) {
+      if (state.current && ev.model !== undefined && ev.model !== null) {
         state.current.model = ev.model;
-        showModelBadge();
+        renderModelSelect();
       }
       loadSessions();
       break;
     case 'model':
-      if (state.current && ev.model) {
+      if (state.current && ev.model !== undefined && ev.model !== null) {
         state.current.model = ev.model;
-        showModelBadge();
+        renderModelSelect();
       }
       break;
     case 'permission':
@@ -1314,6 +1386,29 @@ document.addEventListener('click', (e) => !e.target.closest('.menu') && closeMen
 document.addEventListener('keydown', (e) => e.key === 'Escape' && closeMenu());
 $('session-list').addEventListener('scroll', closeMenu);
 addEventListener('blur', closeMenu);
+$('model-select').onchange = async (e) => {
+  const sel = e.target;
+  const profile = state.current?.profile || state.profile;
+  const model = sel.value;
+  sel.disabled = true;
+  try {
+    if (state.current) {
+      await api(`/sessions/${state.current.id}/model`, { model });
+      state.current.model = model;
+      state.selectedModels[profile] = model;
+      if (profile === 'gemini' && state.busy) {
+        addNote('Model will switch on the next message.');
+      }
+    } else {
+      await api('/settings', { models: { [profile]: model } });
+      state.selectedModels[profile] = model;
+    }
+  } catch (err) {
+    alert(`Couldn't change model: ${err.message}`);
+  } finally {
+    renderModelSelect();
+  }
+};
 $('auto-allow').onchange = async (e) => {
   try {
     await api('/settings', { autoAllow: e.target.checked });
@@ -1331,6 +1426,8 @@ if (!token) {
     const s = await api('/settings');
     $('auto-allow').checked = s.autoAllow;
     state.gemini = s.gemini;
+    if (s.models) Object.assign(state.selectedModels, s.models);
+    renderModelSelect();
   } catch {
     // Settings are optional; the page still works with defaults.
   }

@@ -19,6 +19,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
+    color-scheme: dark;
     --bg: #1b1a18;
     --panel: #232220;
     --sidebar: #161513;
@@ -96,14 +97,21 @@ body[data-profile="gemini"] { --accent: var(--gemini); --accent-text: var(--gemi
 .profile-switch button[aria-checked="true"] { opacity: 1; cursor: default; transform: none; }
 .profile-switch button:focus-visible { outline: 2px solid var(--tone); outline-offset: 3px; border-radius: 4px; }
 
-.model-badge {
-  font: 12px var(--mono);
-  color: var(--accent);
-  border: 1px solid var(--accent);
-  border-radius: 999px;
-  padding: 1px 8px;
-  white-space: nowrap;
+.model-select {
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 8px;
+  max-width: 210px;
+  cursor: pointer;
 }
+.model-select:hover:not(:disabled) { border-color: var(--muted); }
+.model-select:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.model-select:disabled { opacity: .6; cursor: default; }
+.model-select option { background: var(--panel); color: var(--text); }
 .handoff-btn {
   white-space: nowrap;
   color: var(--target-tone, var(--text));
@@ -477,6 +485,7 @@ textarea:focus, input[type="text"]:focus { outline: 2px solid var(--accent); out
   body.nav-open .scrim { display: block; position: fixed; inset: 0; z-index: 10; background: rgb(0 0 0 / .35); }
   .btn.icon { display: inline-block; }
   .topbar { gap: 8px; padding: 8px 12px; flex-wrap: wrap; }
+  .model-select { max-width: 160px; }
   .log { padding: 14px 12px 6px; }
   .composer { padding: 10px 12px 12px; }
 }

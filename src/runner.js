@@ -41,10 +41,11 @@ class InputQueue {
 
 // One running Claude Code process for one session, driven from the web UI.
 export class Runner {
-  constructor({ sessionId, cwd, isNew, channel, settings, onClose }) {
+  constructor({ sessionId, cwd, isNew, model, channel, settings, onClose }) {
     this.sessionId = sessionId;
     this.profile = 'claude';
     this.cwd = cwd;
+    this.model = model || null;
     this.channel = channel;
     this.settings = settings;
     this.onClose = onClose;
@@ -58,6 +59,7 @@ export class Runner {
       options: {
         cwd,
         ...(isNew ? { sessionId } : { resume: sessionId }),
+        ...(this.model ? { model: this.model } : {}),
         includePartialMessages: true,
         systemPrompt: { type: 'preset', preset: 'claude_code' },
         canUseTool: (toolName, input, opts) => this.askPermission(toolName, input, opts),
@@ -69,8 +71,18 @@ export class Runner {
   async pump() {
     try {
       for await (const msg of this.query) {
-        if (msg.type === 'system' && msg.subtype === 'init') learnTerminalOnly(msg.terminal_slash_commands);
+        if (msg.type === 'system' && msg.subtype === 'init') {
+          learnTerminalOnly(msg.terminal_slash_commands);
+          if (msg.model) {
+            this.model = msg.model;
+            this.channel.emit({ kind: 'model', model: this.model });
+          }
+        }
         if (msg.type === 'system' && msg.subtype === 'commands_changed') storeCommands(this.cwd, msg.commands);
+        if (msg.type === 'assistant' && msg.message?.model && msg.message.model !== this.model) {
+          this.model = msg.message.model;
+          this.channel.emit({ kind: 'model', model: this.model });
+        }
         if (msg.type === 'rate_limit_event') recordClaudeRateLimit(msg.rate_limit_info);
         this.channel.emit({ kind: 'sdk', msg });
         if (msg.type === 'result') {
@@ -106,6 +118,13 @@ export class Runner {
       parent_tool_use_id: null,
       origin: { kind: 'human' },
     });
+  }
+
+  async setModel(model) {
+    const next = model && model !== 'default' ? model : undefined;
+    await this.query.setModel(next);
+    this.model = next || null;
+    this.channel.emit({ kind: 'model', model: this.model || '' });
   }
 
   async interrupt() {

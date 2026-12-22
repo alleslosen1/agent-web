@@ -21,6 +21,38 @@ const IMAGE_DIR = path.join(os.tmpdir(), 'agent-web-images');
 const AGY_BIN = process.env.AGENT_WEB_AGY || process.env.CLAUDE_WEB_AGY || 'agy';
 const AGY_MODEL = process.env.AGY_MODEL || process.env.GEMINI_MODEL || '';
 const AGY_EFFORT = process.env.AGY_EFFORT || '';
+const MODELS_CACHE_MS = 10 * 60 * 1000;
+const DEFAULT_AGY_OPTION = {
+  value: '',
+  resolvedModel: '',
+  displayName: 'Default (agy)',
+  description: 'Use agy CLI default model',
+};
+
+let modelsCache = null; // { at, models }
+let modelsInflight = null;
+
+async function fetchAgyModels() {
+  if (!isAgyAvailable()) return [DEFAULT_AGY_OPTION];
+  try {
+    const { stdout } = await execFileAsync(AGY_BIN, ['models'], { windowsHide: true, timeout: 15000 });
+    const parsed = [];
+    const seen = new Set();
+    for (const rawLine of stdout.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const parts = line.includes('\t') ? line.split('\t') : line.split(/\s{2,}/);
+      const value = (parts[0] || '').trim();
+      const displayName = (parts.slice(1).join(' ') || value).trim();
+      if (!value || seen.has(value) || /\s/.test(value)) continue;
+      seen.add(value);
+      parsed.push({ value, resolvedModel: value, displayName, description: value });
+    }
+    return [DEFAULT_AGY_OPTION, ...parsed];
+  } catch {
+    return [DEFAULT_AGY_OPTION];
+  }
+}
 
 // ---------- Availability & metadata helpers ----------
 
@@ -255,7 +287,7 @@ async function saveImages(images, prefix) {
 // ---------- Live AgyRunner (persistent stream-json process) ----------
 
 export class AgyRunner {
-  constructor({ sessionId, cwd, isNew, channel, settings, onSessionId, onClose }) {
+  constructor({ sessionId, cwd, isNew, model, channel, settings, onSessionId, onClose }) {
     this.sessionId = sessionId;
     this.profile = 'gemini';
     this.cwd = cwd;
@@ -265,7 +297,8 @@ export class AgyRunner {
     this.onSessionId = onSessionId;
     this.onClose = onClose;
 
-    this.model = AGY_MODEL || null;
+    this.model = model || null;
+    this.pendingModelChange = false;
     this.busy = false;
     this.closed = false;
     this.interrupted = false;
@@ -284,7 +317,7 @@ export class AgyRunner {
       '--output-format', 'stream-json',
       ...(settings.autoAllow ? ['--dangerously-skip-permissions'] : ['--sandbox']),
       ...(!isNew ? ['--resume', sessionId] : []),
-      ...(AGY_MODEL ? ['--model', AGY_MODEL] : []),
+      ...(this.model ? ['--model', this.model] : []),
       ...(AGY_EFFORT ? ['--effort', AGY_EFFORT] : []),
     ];
 
@@ -394,7 +427,12 @@ export class AgyRunner {
       this.resetTurnState();
       this.setBusy(false);
       this.channel.clearBacklog();
-      this.armIdleTimer();
+      if (this.pendingModelChange) {
+        // Restart agy on the next turn so the new --model flag takes effect.
+        this.close();
+      } else {
+        this.armIdleTimer();
+      }
     }
   }
 
@@ -532,6 +570,18 @@ export class AgyRunner {
     this.child.stdin.write(payload);
   }
 
+  async setModel(model) {
+    const next = model || null;
+    this.model = next;
+    this.channel.emit({ kind: 'model', model: next || '' });
+    if (!this.busy) {
+      // agy only reads --model at launch; closing now lets the next send() respawn with --resume + --model.
+      this.close();
+    } else {
+      this.pendingModelChange = true;
+    }
+  }
+
   async interrupt() {
     if (!this.busy) return;
     this.interrupted = true;
@@ -586,8 +636,34 @@ export const geminiProvider = {
     return {
       available: isAgyAvailable(),
       model: AGY_MODEL || 'agy default',
+      defaultModel: AGY_MODEL || '',
       mode: 'agy',
     };
+  },
+
+  async listModels(_runners, { refresh = false } = {}) {
+    if (!refresh && modelsCache && Date.now() - modelsCache.at < MODELS_CACHE_MS) {
+      return modelsCache.models;
+    }
+    if (!modelsInflight) {
+      modelsInflight = fetchAgyModels()
+        .then((models) => {
+          modelsCache = { at: Date.now(), models };
+          return models;
+        })
+        .finally(() => {
+          modelsInflight = null;
+        });
+    }
+    return modelsInflight;
+  },
+
+  resolveCachedModel(model) {
+    if (!model || !modelsCache) return null;
+    const hit = modelsCache.models.find(
+      (m) => m.value === model || m.resolvedModel === model || m.displayName.toLowerCase() === String(model).toLowerCase(),
+    );
+    return hit ? hit.value : null;
   },
 
   async listSessions(runners) {
@@ -636,7 +712,7 @@ export const geminiProvider = {
   async getMessages(id) {
     const file = path.join(BRAIN_DIR, id, '.system_generated', 'logs', 'transcript.jsonl');
     const raw = await readFile(file, 'utf8').catch(() => '');
-    if (!raw) return { messages: [], model: AGY_MODEL || null };
+    if (!raw) return { messages: [], model: null };
     return parseTranscript(raw);
   },
 
